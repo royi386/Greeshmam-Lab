@@ -5,7 +5,7 @@ services:
     image: ghcr.io/royi386/auxmix:frontend-latest
     pull_policy: always
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "4444:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -61,7 +61,8 @@ services:
     restart: unless-stopped
 
   stemdeck:
-    image: ${STEMDECK_IMAGE:-ghcr.io/stemdeckapp/stemdeck:0.21.0}
+    image: ghcr.io/stemdeckapp/stemdeck:latest
+    pull_policy: always
     environment:
       STEMDECK_DEMUCS_MODEL: htdemucs_6s
       STEMDECK_DEMUCS_DEVICE: cpu

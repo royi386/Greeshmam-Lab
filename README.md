@@ -14,7 +14,7 @@ A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and 
 
 2. Set a unique `POSTGRES_PASSWORD` in `.env`.
 3. Start Docker Desktop and make sure its Linux engine is running. Run `docker compose up -d`; Compose pulls the published portal images from GHCR.
-4. Open `http://localhost:8080` (or the configured `WEB_PORT`). Manage the project, inspect containers, and view logs in Docker Desktop's Containers view.
+4. Open `http://localhost:4444`. Manage the project, inspect containers, and view logs in Docker Desktop's Containers view.
 
 The `Test and publish Docker images` GitHub Actions workflow runs the backend tests and builds the frontend on each push to `main`, then publishes both images to `ghcr.io/royi386/auxmix`. It also runs validation for pull requests. The backend image is shared by the API and worker. The workflow publishes `backend-latest` and `frontend-latest` for `main`, plus commit-specific tags.
 
@@ -22,7 +22,7 @@ The published `auxmix` container package is public. Its images support anonymous
 
 The API, PostgreSQL, Redis, and StemDeck have no published host ports. Only the frontend is exposed. Uploaded files and copied stems are stored in the `audio_data` volume and automatically removed after 24 hours by the worker. Database, Redis, StemDeck jobs, and model-cache data use separate persistent volumes.
 
-The Compose configuration pins StemDeck `0.21.0`; its published CPU image is approximately 3.4 GB. StemDeck is configured CPU-only with WAV stem output to match the portal's preview and export routes. Its model cache persists in the `stemdeck_models` volume.
+Compose tracks StemDeck's `latest` image tag and checks it during `docker compose up`; the current upstream release is `0.21.0`, which matches the API contract tested by this adapter. StemDeck's published CPU image is approximately 3.4 GB. It is configured CPU-only with WAV stem output to match the portal's preview and export routes. Its model cache persists in the `stemdeck_models` volume.
 
 ## Implemented API
 
