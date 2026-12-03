@@ -1,0 +1,388 @@
+import asyncio
+import hashlib
+import hmac
+import ipaddress
+import logging
+import secrets
+import shutil
+import subprocess
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from redis import Redis
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+
+from app.audio import AudioValidationError, canonical_youtube_url, inspect_audio_file, validate_extension
+from app.config import get_settings
+from app.database import get_db, initialize_database
+from app.models import AudioJob, utc_now
+from app.queue import enqueue
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("audio_portal")
+STEM_NAMES = ("vocals", "drums", "bass", "guitar", "piano", "other")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    settings = get_settings()
+    for folder in ("uploads", "extracted", "stems", "exports"):
+        (settings.data_root / folder).mkdir(parents=True, exist_ok=True)
+    initialize_database()
+    yield
+
+
+app = FastAPI(title="Audio Portal API", version="0.1.0", lifespan=lifespan)
+
+
+class MixRequest(BaseModel):
+    stems: list[str] = Field(min_length=1, max_length=6)
+    gains: list[float] = Field(min_length=1, max_length=6)
+    format: str = "wav"
+
+
+class YoutubeJobRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+def get_redis() -> Redis:
+    return Redis.from_url(get_settings().redis_url, decode_responses=True)
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def check_rate_limit(redis: Redis, client_ip: str) -> None:
+    bucket = int(time.time() // 60)
+    key = f"rate:{client_ip}:{bucket}"
+    count = redis.incr(key)
+    if count == 1:
+        redis.expire(key, 65)
+    if count > get_settings().rate_limit_per_minute:
+        raise HTTPException(status_code=429, detail="Upload rate limit reached. Try again in a minute.")
+
+
+def get_client_ip(request: Request) -> str:
+    peer_ip = request.client.host if request.client else "unknown"
+    trusted_hops = get_settings().trusted_proxy_hops
+    forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
+    if trusted_hops > 0 and len(forwarded) >= trusted_hops:
+        candidate = forwarded[-trusted_hops]
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            pass
+    return peer_ip
+
+
+def require_job(job_id: str, token: str, db: Session) -> AudioJob:
+    job = db.get(AudioJob, job_id)
+    if not job or not hmac.compare_digest(job.token_hash, token_digest(token)):
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+def job_payload(job: AudioJob) -> dict:
+    return {
+        "id": job.id,
+        "filename": job.filename,
+        "size_bytes": job.size_bytes,
+        "duration_seconds": job.duration_seconds,
+        "status": job.status,
+        "source_type": "youtube" if job.source_url else "upload",
+        "stems": [f"/api/jobs/{job.id}/stems/{name}.wav" for name in ("vocals", "drums", "bass", "guitar", "piano", "other")] if job.status == "completed" else [],
+        "error": job.error_message,
+        "created_at": job.created_at.isoformat(),
+    }
+
+
+@app.get("/api/health/live")
+def live() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/api/health/ready")
+def ready(db: Session = Depends(get_db), redis: Redis = Depends(get_redis)) -> dict:
+    try:
+        db.execute(text("SELECT 1"))
+        redis.ping()
+    except Exception as error:
+        logger.warning("Readiness check failed: %s", error)
+        raise HTTPException(status_code=503, detail="A required service is unavailable.") from error
+    return {"status": "ready"}
+
+
+@app.post("/api/jobs", status_code=202)
+async def create_job(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> dict:
+    check_rate_limit(redis, get_client_ip(request))
+
+    original_name = Path(file.filename or "audio").name
+    try:
+        extension = validate_extension(original_name)
+    except AudioValidationError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+
+    settings = get_settings()
+    job_id = str(uuid.uuid4())
+    raw_token = secrets.token_urlsafe(32)
+    upload_path = settings.data_root / "uploads" / f"{job_id}{extension}"
+    total_bytes = 0
+
+    try:
+        with upload_path.open("xb") as destination:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > settings.max_upload_bytes:
+                    limit_mb = settings.max_upload_bytes / (1024 * 1024)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Audio file exceeds the current {limit_mb:g} MiB upload limit.",
+                    )
+                destination.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+        if not shutil.which("ffprobe"):
+            raise HTTPException(status_code=503, detail="Audio validation is not available on this server.")
+        duration = inspect_audio_file(upload_path)
+        if duration > settings.max_duration_seconds:
+            limit_minutes = settings.max_duration_seconds / 60
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio duration exceeds the {limit_minutes:g}-minute limit.",
+            )
+    except AudioValidationError as error:
+        upload_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    except HTTPException:
+        upload_path.unlink(missing_ok=True)
+        raise
+    except OSError as error:
+        upload_path.unlink(missing_ok=True)
+        logger.exception("Could not store uploaded audio")
+        raise HTTPException(status_code=500, detail="Unable to store uploaded audio.") from error
+    finally:
+        await file.close()
+
+    job = AudioJob(
+        id=job_id,
+        token_hash=token_digest(raw_token),
+        filename=original_name[:255],
+        storage_path=str(upload_path),
+        size_bytes=total_bytes,
+        duration_seconds=duration,
+        status="queued",
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    )
+    db.add(job)
+    db.commit()
+
+    try:
+        accepted = enqueue(redis, job_id, settings.max_active_jobs, settings.max_waiting_jobs)
+    except Exception as error:
+        db.delete(job)
+        db.commit()
+        upload_path.unlink(missing_ok=True)
+        logger.exception("Could not enqueue audio job")
+        raise HTTPException(status_code=503, detail="The job queue is unavailable.") from error
+
+    if not accepted:
+        db.delete(job)
+        db.commit()
+        upload_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=429, detail="The processing queue is full. Please try again later.")
+
+    return {**job_payload(job), "access_token": raw_token}
+
+
+@app.post("/api/jobs/youtube", status_code=202)
+def create_youtube_job(
+    body: YoutubeJobRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> dict:
+    check_rate_limit(redis, get_client_ip(request))
+    try:
+        canonical_url, video_id = canonical_youtube_url(body.url)
+    except AudioValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    settings = get_settings()
+    raw_token = secrets.token_urlsafe(32)
+    job = AudioJob(
+        id=str(uuid.uuid4()),
+        token_hash=token_digest(raw_token),
+        filename=f"YouTube {video_id}",
+        storage_path="",
+        source_url=canonical_url,
+        size_bytes=0,
+        duration_seconds=0,
+        status="queued",
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    )
+    db.add(job)
+    db.commit()
+    try:
+        accepted = enqueue(redis, job.id, settings.max_active_jobs, settings.max_waiting_jobs)
+    except Exception as error:
+        db.delete(job)
+        db.commit()
+        logger.exception("Could not enqueue YouTube job")
+        raise HTTPException(status_code=503, detail="The job queue is unavailable.") from error
+    if not accepted:
+        db.delete(job)
+        db.commit()
+        raise HTTPException(status_code=429, detail="The processing queue is full. Please try again later.")
+    return {**job_payload(job), "access_token": raw_token}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    token = request.headers.get("x-job-token", "")
+    return job_payload(require_job(job_id, token, db))
+
+
+@app.get("/api/jobs/{job_id}/stems/{name}.wav")
+def get_stem(
+    job_id: str,
+    name: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    if job.status != "completed" or not job.stems_path:
+        raise HTTPException(status_code=404, detail="Stem not found.")
+    if name not in {"vocals", "drums", "bass", "guitar", "piano", "other"}:
+        raise HTTPException(status_code=404, detail="Stem not found.")
+    root = get_settings().data_root / "stems" / job_id
+    path = (root / f"{name}.wav").resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Stem not found.")
+    return FileResponse(path, media_type="audio/wav", filename=f"{name}.wav")
+
+
+@app.post("/api/jobs/{job_id}/mix")
+async def mix_job(
+    job_id: str,
+    body: MixRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    if job.status != "completed" or not job.stems_path:
+        raise HTTPException(status_code=409, detail="Audio separation is not complete.")
+    if body.format not in {"wav", "mp3", "flac"}:
+        raise HTTPException(status_code=422, detail="Format must be wav, mp3, or flac.")
+    if len(set(body.stems)) != len(body.stems) or any(name not in STEM_NAMES for name in body.stems):
+        raise HTTPException(status_code=422, detail="Choose valid, unique stems.")
+    if len(body.stems) != len(body.gains) or any(not 0 <= gain <= 1.5 for gain in body.gains):
+        raise HTTPException(status_code=422, detail="Each stem needs a volume between 0% and 150%.")
+
+    stems_root = Path(job.stems_path).resolve()
+    if not stems_root.is_relative_to((get_settings().data_root / "stems").resolve()):
+        raise HTTPException(status_code=404, detail="Job not found.")
+    inputs = []
+    for name in body.stems:
+        path = (stems_root / f"{name}.wav").resolve()
+        if not path.is_relative_to(stems_root) or not path.is_file():
+            raise HTTPException(status_code=404, detail="A requested stem is unavailable.")
+        inputs.append(path)
+
+    output = get_settings().data_root / "exports" / job_id / f"mix-{uuid.uuid4().hex}.{body.format}"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    filters = ";".join(
+        f"[{index}:a]volume={gain:.6f}[a{index}]" for index, gain in enumerate(body.gains)
+    )
+    labels = "".join(f"[a{index}]" for index in range(len(inputs)))
+    filters += f";{labels}amix=inputs={len(inputs)}:duration=longest:normalize=0[mix]"
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    for path in inputs:
+        command.extend(["-i", str(path)])
+    command.extend(["-filter_complex", filters, "-map", "[mix]"])
+    if body.format == "wav":
+        command.extend(["-c:a", "pcm_s16le"])
+    elif body.format == "mp3":
+        command.extend(["-c:a", "libmp3lame", "-q:a", "2"])
+    else:
+        command.extend(["-c:a", "flac"])
+    command.append(str(output))
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(process.communicate(), timeout=3600)
+    except TimeoutError as error:
+        process.kill()
+        await process.wait()
+        output.unlink(missing_ok=True)
+        raise HTTPException(status_code=504, detail="Audio export timed out.") from error
+    except OSError as error:
+        output.unlink(missing_ok=True)
+        raise HTTPException(status_code=503, detail="Audio export could not be completed.") from error
+    if process.returncode != 0:
+        output.unlink(missing_ok=True)
+        logger.warning("Mix export failed for job %s: %s", job_id, (stderr or b"").decode("utf-8", "replace")[-1000:])
+        raise HTTPException(status_code=500, detail="Audio export failed.")
+
+    return FileResponse(
+        output,
+        media_type={"wav": "audio/wav", "mp3": "audio/mpeg", "flac": "audio/flac"}[body.format],
+        filename=f"mix.{body.format}",
+        background=BackgroundTask(lambda: output.unlink(missing_ok=True)),
+    )
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    token = request.headers.get("x-job-token", "")
+    require_job(job_id, token, db)
+
+    async def stream():
+        last_payload = None
+        for _ in range(60):
+            if await request.is_disconnected():
+                break
+            db.expire_all()
+            job = db.get(AudioJob, job_id)
+            if job is None or not hmac.compare_digest(job.token_hash, token_digest(token)):
+                break
+            payload = job_payload(job)
+            if payload != last_payload:
+                import json
+
+                yield f"data: {json.dumps(payload)}\n\n"
+                last_payload = payload
+            if job.status in {"completed", "failed", "cancelled"}:
+                break
+            await asyncio.sleep(2)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

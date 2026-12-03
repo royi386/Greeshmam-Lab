@@ -1,0 +1,180 @@
+import subprocess
+import uuid
+from types import SimpleNamespace
+
+from app.database import get_session_factory
+from app.main import get_client_ip, token_digest
+from app.models import AudioJob, utc_now
+
+
+def test_upload_creates_token_gated_job(client, monkeypatch):
+    test_client, _, _ = client
+    monkeypatch.setattr("app.main.inspect_audio_file", lambda _: 42.5)
+    response = test_client.post("/api/jobs", files={"file": ("song.mp3", b"audio", "audio/mpeg")})
+
+    assert response.status_code == 202
+    job = response.json()
+    assert job["status"] == "queued"
+    assert len(job["access_token"]) >= 40
+    assert test_client.get(f"/api/jobs/{job['id']}").status_code == 404
+    detail = test_client.get(
+        f"/api/jobs/{job['id']}", headers={"X-Job-Token": job["access_token"]}
+    )
+    assert detail.status_code == 200
+    assert detail.json()["filename"] == "song.mp3"
+
+
+def test_upload_rejects_unsupported_extension(client):
+    test_client, _, settings = client
+    response = test_client.post("/api/jobs", files={"file": ("image.png", b"not audio")})
+
+    assert response.status_code == 415
+    assert list((settings.data_root / "uploads").iterdir()) == []
+
+
+def test_upload_limit_removes_partial_file(client):
+    test_client, _, settings = client
+    response = test_client.post("/api/jobs", files={"file": ("large.mp3", b"x" * 17)})
+
+    assert response.status_code == 413
+    assert list((settings.data_root / "uploads").iterdir()) == []
+
+
+def test_full_queue_rejects_upload_and_cleans_file(client, monkeypatch):
+    test_client, redis, settings = client
+    redis.lists["audio:active"].append("running-job")
+    redis.lists["audio:waiting"].extend(["waiting-one", "waiting-two"])
+    monkeypatch.setattr("app.main.inspect_audio_file", lambda _: 42.5)
+    response = test_client.post("/api/jobs", files={"file": ("song.mp3", b"audio")})
+
+    assert response.status_code == 429
+    assert list((settings.data_root / "uploads").iterdir()) == []
+
+
+def test_duration_limit_removes_upload(client, monkeypatch):
+    test_client, _, settings = client
+    monkeypatch.setattr("app.main.inspect_audio_file", lambda _: 1801)
+    response = test_client.post("/api/jobs", files={"file": ("long.mp3", b"audio")})
+
+    assert response.status_code == 413
+    assert list((settings.data_root / "uploads").iterdir()) == []
+
+
+def create_completed_job(settings):
+    job_id = str(uuid.uuid4())
+    token = "test-job-access-token"
+    stems_path = settings.data_root / "stems" / job_id
+    stems_path.mkdir(parents=True)
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-y", str(stems_path / "vocals.wav")],
+        check=True,
+        capture_output=True,
+    )
+    session = get_session_factory()()
+    session.add(AudioJob(
+        id=job_id,
+        token_hash=token_digest(token),
+        filename="song.wav",
+        storage_path=str(settings.data_root / "uploads" / "song.wav"),
+        size_bytes=10,
+        duration_seconds=1,
+        status="completed",
+        stems_path=str(stems_path),
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    ))
+    session.commit()
+    session.close()
+    return job_id, token
+
+
+def test_stem_download_requires_job_token(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+
+    assert test_client.get(f"/api/jobs/{job_id}/stems/vocals.wav").status_code == 404
+    response = test_client.get(
+        f"/api/jobs/{job_id}/stems/vocals.wav",
+        headers={"X-Job-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.content[:4] == b"RIFF"
+    assert test_client.get(
+        f"/api/jobs/{job_id}/stems/../../song.wav",
+        headers={"X-Job-Token": token},
+    ).status_code in {404, 405}
+
+
+def test_mix_export_requires_token_and_applies_valid_format(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+    request_body = {"stems": ["vocals"], "gains": [1.0], "format": "wav"}
+
+    assert test_client.post(f"/api/jobs/{job_id}/mix", json=request_body).status_code == 404
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json=request_body,
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content[:4] == b"RIFF"
+
+
+def test_mix_export_rejects_bad_stem_and_gain(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+    headers = {"X-Job-Token": token}
+
+    unknown = test_client.post(
+        f"/api/jobs/{job_id}/mix", headers=headers,
+        json={"stems": ["../../etc/passwd"], "gains": [1], "format": "wav"},
+    )
+    excessive_gain = test_client.post(
+        f"/api/jobs/{job_id}/mix", headers=headers,
+        json={"stems": ["vocals"], "gains": [1.6], "format": "wav"},
+    )
+    assert unknown.status_code == 422
+    assert excessive_gain.status_code == 422
+
+
+def test_forwarded_ip_is_used_only_when_trusted_hops_are_configured(client):
+    _, _, settings = client
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"x-forwarded-for": "198.51.100.99, 203.0.113.7, 172.18.0.3"},
+    )
+    assert get_client_ip(request) == "172.18.0.2"
+    settings.trusted_proxy_hops = 2
+    assert get_client_ip(request) == "203.0.113.7"
+
+
+def test_youtube_reference_url_queues_a_private_job_without_fetching(client):
+    test_client, redis, _ = client
+    response = test_client.post(
+        "/api/jobs/youtube",
+        json={"url": "https://www.youtube.com/watch?v=mGTo22ei9Ko"},
+    )
+
+    assert response.status_code == 202
+    job = response.json()
+    assert job["source_type"] == "youtube"
+    assert job["status"] == "queued"
+    assert job["access_token"]
+    assert redis.lists["audio:waiting"] == [job["id"]]
+    detail = test_client.get(
+        f"/api/jobs/{job['id']}", headers={"X-Job-Token": job["access_token"]}
+    )
+    assert detail.status_code == 200
+    assert detail.json()["filename"] == "YouTube mGTo22ei9Ko"
+
+
+def test_youtube_endpoint_rejects_non_youtube_host(client):
+    test_client, redis, _ = client
+    response = test_client.post(
+        "/api/jobs/youtube",
+        json={"url": "https://127.0.0.1/watch?v=mGTo22ei9Ko"},
+    )
+
+    assert response.status_code == 422
+    assert redis.lists["audio:waiting"] == []

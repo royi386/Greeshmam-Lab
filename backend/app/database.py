@@ -1,0 +1,49 @@
+from collections.abc import Generator
+from functools import lru_cache
+
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+@lru_cache
+def get_engine():
+    url = get_settings().database_url
+    options = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    engine_options = {}
+    if url.startswith("sqlite") and url.endswith("://"):
+        engine_options["poolclass"] = StaticPool
+    return create_engine(url, connect_args=options, pool_pre_ping=True, **engine_options)
+
+
+@lru_cache
+def get_session_factory():
+    return sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
+
+
+def get_db() -> Generator[Session, None, None]:
+    session = get_session_factory()()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def initialize_database() -> None:
+    from app import models  # noqa: F401
+
+    Base.metadata.create_all(bind=get_engine())
+    columns = {column["name"] for column in inspect(get_engine()).get_columns("audio_jobs")}
+    with get_engine().begin() as connection:
+        if "stemdeck_job_id" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN stemdeck_job_id VARCHAR(12)"))
+        if "stems_path" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN stems_path TEXT"))
+        if "source_url" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN source_url TEXT"))

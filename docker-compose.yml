@@ -1,0 +1,120 @@
+name: audio-portal
+
+services:
+  frontend:
+    image: ghcr.io/royi386/auxmix:frontend-latest
+    pull_policy: always
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    image: ghcr.io/royi386/auxmix:backend-latest
+    pull_policy: always
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      REDIS_URL: redis://redis:6379/0
+      DATA_ROOT: /data
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-419430400}
+      MAX_DURATION_SECONDS: ${MAX_DURATION_SECONDS:-1800}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-5}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+      JOB_TTL_HOURS: ${JOB_TTL_HOURS:-24}
+      STEMDECK_URL: http://stemdeck:8000
+    volumes:
+      - audio_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    image: ghcr.io/royi386/auxmix:backend-latest
+    pull_policy: always
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      REDIS_URL: redis://redis:6379/0
+      DATA_ROOT: /data
+      JOB_TTL_HOURS: ${JOB_TTL_HOURS:-24}
+      STEMDECK_URL: http://stemdeck:8000
+    volumes:
+      - audio_data:/data
+      - stemdeck_models:/models
+    depends_on:
+      backend:
+        condition: service_healthy
+      stemdeck:
+        condition: service_started
+    restart: unless-stopped
+
+  stemdeck:
+    image: ${STEMDECK_IMAGE:-ghcr.io/stemdeckapp/stemdeck:0.21.0}
+    environment:
+      STEMDECK_DEMUCS_MODEL: htdemucs_6s
+      STEMDECK_DEMUCS_DEVICE: cpu
+      STEMDECK_STEM_FORMAT: wav
+      STEMDECK_MAX_DURATION_SEC: ${MAX_DURATION_SECONDS:-1800}
+      STEMDECK_MAX_PENDING_JOBS: 3
+      STEMDECK_JOB_TTL_SECONDS: "86400"
+      STEMDECK_JOBS_DIR: /app/jobs
+    volumes:
+      - stemdeck_jobs:/app/jobs
+      - stemdeck_models:/cache
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  backend-tests:
+    profiles: ["test"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: test
+    command: ["python", "-m", "pytest", "-q"]
+
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  audio_data:
+  postgres_data:
+  redis_data:
+  stemdeck_models:
+  stemdeck_jobs:
