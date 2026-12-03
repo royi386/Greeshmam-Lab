@@ -18,7 +18,7 @@ A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and 
 
 The `Test and publish Docker images` GitHub Actions workflow runs the backend tests and builds the frontend on each push to `main`, then publishes both images to `ghcr.io/royi386/auxmix`. It also runs validation for pull requests. The backend image is shared by the API and worker. The workflow publishes `backend-latest` and `frontend-latest` for `main`, plus commit-specific tags.
 
-After the first successful publish, make the `auxmix` container package public in the repository's **Packages → auxmix → Package settings**. GHCR requires public visibility for anonymous pulls; once public, any PC can pull the images without a GitHub login. This is a one-time package setting.
+The published `auxmix` container package is public. Its images support anonymous GHCR pulls, so another PC does not need a GitHub login.
 
 The API, PostgreSQL, Redis, and StemDeck have no published host ports. Only the frontend is exposed. Uploaded files and copied stems are stored in the `audio_data` volume and automatically removed after 24 hours by the worker. Database, Redis, StemDeck jobs, and model-cache data use separate persistent volumes.
 
