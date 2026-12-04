@@ -68,6 +68,8 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .session-heading { margin-bottom: 16px; }
 .session-count { color: var(--green); }
 .session-count span { color: #657268; }
+.workflow-item + .workflow-item { margin-top: 18px; }
+.history-retention { margin: 15px 0 0; color: #78877c; font-size: 11px; }
 .empty-session, .job-row { min-height: 82px; display: flex; align-items: center; gap: 15px; padding: 16px 18px; border-top: 1px solid #2b352f; border-bottom: 1px solid #2b352f; background: #141a17a6; }
 .empty-glyph, .track-icon { width: 37px; height: 37px; flex: 0 0 auto; display: grid; place-items: center; color: #a5b1a6; background: #202923; border: 1px solid #303d34; border-radius: 3px; }
 .empty-session h3 { color: #cbd4cb; }

@@ -37,6 +37,8 @@ Compose uses StemDeck's floating `latest` image tag. It is configured CPU-only w
 
 Anonymous job access uses a random capability token; only its SHA-256 digest is stored. The API enforces a 400 MiB and 10-minute limit, extension and FFprobe content validation, a per-client rate limit, one active processing job, and two waiting slots. Jobs run in FIFO order through one worker and one StemDeck instance. Audio files are addressed on disk by a generated UUID, not by the supplied filename.
 
+The portal keeps each accepted job and its access token in that browser's local storage for 24 hours. Reopening the portal in the same browser restores queued, processing, failed, and completed jobs so users can follow progress or download mixes. Clearing the browser's site data removes its local history; jobs are not shared across browsers or devices.
+
 ## Current limitation
 
 The workers integrate with StemDeck's HTTP API (`POST /api/jobs` for files or validated YouTube URLs, SSE job events, and six `/stems/{name}.wav` routes). Since Compose follows the floating `latest` tag, check the adapter against upstream API changes when updating the image. StemDeck is AGPL-3.0-only; network deployments must meet its source-offer requirements. Only submit YouTube content you are authorized to process and comply with applicable platform terms.

@@ -14,9 +14,12 @@ type Job = {
   estimated_start_seconds?: number | null;
   error?: string | null;
   access_token: string;
+  saved_at: number;
 };
 
 const MAX_FILE_BYTES = 400 * 1024 * 1024;
+const JOB_HISTORY_KEY = 'stemroom.jobs.v1';
+const JOB_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
 const STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'] as const;
 
 type InstallPromptEvent = Event & {
@@ -42,15 +45,51 @@ function formatEta(seconds: number | null | undefined) {
   return `about ${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 }
 
+function readJobHistory(): Job[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY) ?? '[]') as Job[];
+    const cutoff = Date.now() - JOB_HISTORY_TTL_MS;
+    return Array.isArray(saved)
+      ? saved.filter((job) => job && typeof job.id === 'string' && typeof job.access_token === 'string' && typeof job.saved_at === 'number' && job.saved_at > cutoff && ['queued', 'processing', 'completed', 'failed'].includes(job.status))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [job, setJob] = useState<Job | null>(null);
+  const [jobs, setJobs] = useState<Job[]>(readJobHistory);
+  const jobsRef = useRef<Job[]>(jobs);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [sourceMode, setSourceMode] = useState<'file' | 'youtube'>('youtube');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [error, setError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+
+  function saveJobs(nextJobs: Job[]) {
+    jobsRef.current = nextJobs;
+    setJobs(nextJobs);
+    try {
+      localStorage.setItem(JOB_HISTORY_KEY, JSON.stringify(nextJobs));
+    } catch {
+      setError('This browser could not save your 24-hour job history. Check available site storage.');
+    }
+  }
+
+  function addJob(job: Omit<Job, 'saved_at'>) {
+    const savedJob = { ...job, saved_at: Date.now() };
+    saveJobs([savedJob, ...jobsRef.current.filter((existing) => existing.id !== savedJob.id)]);
+  }
+
+  function updateJob(jobId: string, update: Partial<Job>) {
+    saveJobs(jobsRef.current.map((existing) => existing.id === jobId ? { ...existing, ...update } : existing));
+  }
+
+  function removeJob(jobId: string) {
+    saveJobs(jobsRef.current.filter((existing) => existing.id !== jobId));
+  }
 
   useEffect(() => {
     if (import.meta.env.PROD && 'serviceWorker' in navigator) {
@@ -76,17 +115,22 @@ export default function App() {
     if (choice.outcome === 'accepted') setInstallPrompt(null);
   }
 
+  const trackedJobs = jobs.filter((job) => ['queued', 'processing'].includes(job.status));
+  const trackingKey = trackedJobs.map((job) => `${job.id}:${job.status}`).join('|');
+
   useEffect(() => {
-    if (!job || ['failed', 'completed'].includes(job.status)) return;
-    const activeJob = job;
     const controller = new AbortController();
-    async function followEvents() {
+    async function followEvents(activeJob: Job) {
       while (!controller.signal.aborted) {
         try {
           const response = await fetch(`/api/jobs/${activeJob.id}/events`, {
             headers: { 'X-Job-Token': activeJob.access_token },
             signal: controller.signal,
           });
+          if (response.status === 404) {
+            updateJob(activeJob.id, { status: 'failed', error: 'This job is no longer available. Jobs are kept for 24 hours.' });
+            return;
+          }
           if (!response.ok || !response.body) throw new Error('Job updates are temporarily unavailable.');
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
@@ -101,7 +145,7 @@ export default function App() {
               const data = frame.split(/\r?\n/).find((line) => line.startsWith('data: '));
               if (!data) continue;
               const status = JSON.parse(data.slice(6));
-              setJob((current) => current?.id === activeJob.id ? { ...current, ...status } : current);
+              updateJob(activeJob.id, status);
               if (['failed', 'completed', 'cancelled'].includes(status.status)) return;
             }
           }
@@ -111,9 +155,18 @@ export default function App() {
         await new Promise((resolve) => window.setTimeout(resolve, 700));
       }
     }
-    void followEvents();
+    trackedJobs.forEach((job) => void followEvents(job));
     return () => controller.abort();
-  }, [job?.id, job?.status]);
+  }, [trackingKey]);
+
+  useEffect(() => {
+    const timeout = window.setInterval(() => {
+      const cutoff = Date.now() - JOB_HISTORY_TTL_MS;
+      const retained = jobsRef.current.filter((job) => job.saved_at > cutoff);
+      if (retained.length !== jobsRef.current.length) saveJobs(retained);
+    }, 60_000);
+    return () => window.clearInterval(timeout);
+  }, []);
 
   async function submitFile(file?: File) {
     if (!file) return;
@@ -123,14 +176,13 @@ export default function App() {
       return;
     }
     setIsUploading(true);
-    setJob(null);
     const body = new FormData();
     body.append('file', file);
     try {
       const response = await fetch('/api/jobs', { method: 'POST', body });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? 'Upload could not be completed.');
-      setJob(result as Job);
+      addJob(result as Omit<Job, 'saved_at'>);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Upload could not be completed.');
     } finally {
@@ -145,7 +197,6 @@ export default function App() {
     if (!url) return;
     setError('');
     setIsUploading(true);
-    setJob(null);
     try {
       const response = await fetch('/api/jobs/youtube', {
         method: 'POST',
@@ -154,7 +205,7 @@ export default function App() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? 'YouTube URL could not be queued.');
-      setJob(result as Job);
+      addJob(result as Omit<Job, 'saved_at'>);
       setYoutubeUrl('');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'YouTube URL could not be queued.');
@@ -230,54 +281,56 @@ export default function App() {
 
       <section className="session-section" aria-labelledby="session-title">
         <div className="section-heading session-heading">
-          <div><p className="section-index">02 — SESSION</p><h2 id="session-title">Current session</h2></div>
-          <span className="session-count">{job ? '01' : '00'} <span>/ 01</span></span>
+          <div><p className="section-index">02 — HISTORY</p><h2 id="session-title">Your workflows</h2></div>
+          <span className="session-count">{String(jobs.length).padStart(2, '0')} <span>· 24H</span></span>
         </div>
-        {!job && !isUploading && (
+        {jobs.length === 0 && !isUploading && (
           <div className="empty-session">
             <div className="empty-glyph"><Music2 size={20} /></div>
-            <div><h3>No audio in this session</h3><p>Your next track will appear here.</p></div>
+            <div><h3>No workflows yet</h3><p>Your submitted tracks will appear here and stay for 24 hours.</p></div>
             <span className="empty-rule" />
             <span className="empty-state">WAITING</span>
           </div>
         )}
         {isUploading && (
-          <div className="empty-session loading-session"><div className="empty-glyph"><LoaderCircle className="spin" size={20} /></div><div><h3>Validating your file</h3><p>Large uploads can take a little while.</p></div><span className="empty-rule" /><span className="empty-state">UPLOAD</span></div>
+          <div className="empty-session loading-session"><div className="empty-glyph"><LoaderCircle className="spin" size={20} /></div><div><h3>Submitting your workflow</h3><p>It will be added to your history as soon as it is accepted.</p></div><span className="empty-rule" /><span className="empty-state">SUBMIT</span></div>
         )}
-        {job && (
-          <article className="job-row">
-            <div className="track-icon"><FileAudio2 size={19} /></div>
-            <div className="job-main"><h3>{job.filename}</h3><p>{job.source_type === 'youtube' ? (job.duration_seconds ? formatDuration(job.duration_seconds) : 'YouTube source') : `${formatDuration(job.duration_seconds)} · ${formatBytes(job.size_bytes)}`}</p></div>
-            <div className={`job-status ${job.status}`}>
-              {job.status === 'failed' ? <X size={14} /> : job.status === 'completed' ? <Check size={14} /> : job.status === 'processing' ? <LoaderCircle className="spin" size={14} /> : <Clock3 size={14} />}
-              {job.status.toUpperCase()}
-            </div>
-            <button className="remove-button" type="button" aria-label="Dismiss this session" onClick={() => setJob(null)}><X size={16} /></button>
-            {job.error && <p className="job-error">{job.error}</p>}
-            {job.status === 'queued' && job.queue_position != null && (
-              <div className="queue-estimate" role="status">
-                <Clock3 size={14} /> In queue · position {job.queue_position} · estimated start {formatEta(job.estimated_start_seconds)}
-                <span>Estimate may change as jobs finish.</span>
+        {jobs.map((job) => (
+          <div className="workflow-item" key={job.id}>
+            <article className="job-row">
+              <div className="track-icon"><FileAudio2 size={19} /></div>
+              <div className="job-main"><h3>{job.filename}</h3><p>{job.source_type === 'youtube' ? (job.duration_seconds ? formatDuration(job.duration_seconds) : 'YouTube source') : `${formatDuration(job.duration_seconds)} · ${formatBytes(job.size_bytes)}`}</p></div>
+              <div className={`job-status ${job.status}`}>
+                {job.status === 'failed' ? <X size={14} /> : job.status === 'completed' ? <Check size={14} /> : job.status === 'processing' ? <LoaderCircle className="spin" size={14} /> : <Clock3 size={14} />}
+                {job.status.toUpperCase()}
               </div>
-            )}
-            {job.status === 'processing' && (() => {
-              const progress = Math.max(0, Math.min(1, job.progress ?? 0));
-              const percentage = Math.round(progress * 100);
-              return (
-                <div className="process-progress" role="status">
-                  <div className="progress-label"><span>{job.progress_stage || 'Separating audio'}</span><strong>{percentage}%</strong></div>
-                  <div className="progress-track" role="progressbar" aria-label="Audio separation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
-                    <span style={{ width: `${percentage}%` }} />
-                  </div>
-                  <p>Your audio is processing. You can leave this page open; no need to submit it again.</p>
+              <button className="remove-button" type="button" aria-label={`Remove ${job.filename} from this browser's history`} title="Remove from this browser's history" onClick={() => removeJob(job.id)}><X size={16} /></button>
+              {job.error && <p className="job-error">{job.error}</p>}
+              {job.status === 'queued' && job.queue_position != null && (
+                <div className="queue-estimate" role="status">
+                  <Clock3 size={14} /> In queue · position {job.queue_position} · estimated start {formatEta(job.estimated_start_seconds)}
+                  <span>Estimate may change as jobs finish.</span>
                 </div>
-              );
-            })()}
-          </article>
-        )}
+              )}
+              {job.status === 'processing' && (() => {
+                const progress = Math.max(0, Math.min(1, job.progress ?? 0));
+                const percentage = Math.round(progress * 100);
+                return (
+                  <div className="process-progress" role="status">
+                    <div className="progress-label"><span>{job.progress_stage || 'Separating audio'}</span><strong>{percentage}%</strong></div>
+                    <div className="progress-track" role="progressbar" aria-label="Audio separation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
+                      <span style={{ width: `${percentage}%` }} />
+                    </div>
+                    <p>Your audio is processing. You can leave this page open; no need to submit it again.</p>
+                  </div>
+                );
+              })()}
+            </article>
+            {job.status === 'completed' && <TrackMixer key={job.id} job={job} />}
+          </div>
+        ))}
+        <p className="history-retention">Your history is saved in this browser for 24 hours. You can close the app and return later.</p>
       </section>
-
-      {job?.status === 'completed' && <TrackMixer key={job.id} job={job} />}
 
       <footer className="footer">
         <span><Headphones size={14} /> TOKEN-GATED JOBS</span>
@@ -289,6 +342,7 @@ export default function App() {
 }
 
 function TrackMixer({ job }: { job: Job }) {
+  const titleId = `mixer-title-${job.id}`;
   const [enabled, setEnabled] = useState<Record<string, boolean>>(() => Object.fromEntries(STEMS.map((stem) => [stem, true])));
   const [gains, setGains] = useState<Record<string, number>>(() => Object.fromEntries(STEMS.map((stem) => [stem, 100])));
   const [muted, setMuted] = useState<Record<string, boolean>>({});
@@ -386,9 +440,9 @@ function TrackMixer({ job }: { job: Job }) {
   }
 
   return (
-    <section className="mixer-section" aria-labelledby="mixer-title">
+    <section className="mixer-section" aria-labelledby={titleId}>
       <div className="section-heading">
-        <div><p className="section-index">03 — MIX</p><h2 id="mixer-title">Six stems</h2></div>
+        <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
         <span className="formats">PREVIEW · BALANCE · EXPORT</span>
       </div>
       <div className="mixer-list">
