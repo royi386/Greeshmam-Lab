@@ -21,7 +21,7 @@ services:
       DATA_ROOT: /data
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-419430400}
       MAX_DURATION_SECONDS: "600"
-      MAX_ACTIVE_JOBS: "2"
+      MAX_ACTIVE_JOBS: "1"
       MAX_WAITING_JOBS: "2"
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-5}
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
@@ -50,9 +50,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /data
       JOB_TTL_HOURS: ${JOB_TTL_HOURS:-24}
-      STEMDECK_URLS: http://stemdeck:8000,http://stemdeck-secondary:8000
+      STEMDECK_URLS: http://stemdeck:8000
       MAX_DURATION_SECONDS: "600"
-      MAX_ACTIVE_JOBS: "2"
+      MAX_ACTIVE_JOBS: "1"
       MAX_WAITING_JOBS: "2"
     volumes:
       - audio_data:/data
@@ -61,8 +61,6 @@ services:
       backend:
         condition: service_healthy
       stemdeck:
-        condition: service_started
-      stemdeck-secondary:
         condition: service_started
     restart: unless-stopped
 
@@ -79,24 +77,6 @@ services:
       STEMDECK_JOBS_DIR: /app/jobs
     volumes:
       - stemdeck_jobs:/app/jobs
-      - stemdeck_models:/cache
-    expose:
-      - "8000"
-    restart: unless-stopped
-
-  stemdeck-secondary:
-    image: ghcr.io/stemdeckapp/stemdeck:latest
-    pull_policy: always
-    environment:
-      STEMDECK_DEMUCS_MODEL: htdemucs_6s
-      STEMDECK_DEMUCS_DEVICE: cpu
-      STEMDECK_STEM_FORMAT: wav
-      STEMDECK_MAX_DURATION_SEC: "600"
-      STEMDECK_MAX_PENDING_JOBS: 3
-      STEMDECK_JOB_TTL_SECONDS: "86400"
-      STEMDECK_JOBS_DIR: /app/jobs
-    volumes:
-      - stemdeck_jobs_secondary:/app/jobs
       - stemdeck_models:/cache
     expose:
       - "8000"
@@ -143,4 +123,3 @@ volumes:
   redis_data:
   stemdeck_models:
   stemdeck_jobs:
-  stemdeck_jobs_secondary:

@@ -1,0 +1,23 @@
+services:
+  frontend:
+    image: auxmix-frontend:local
+    pull_policy: build
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+
+  backend:
+    image: auxmix-backend:local
+    pull_policy: build
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runtime
+
+  worker:
+    image: auxmix-backend:local
+    pull_policy: build
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runtime

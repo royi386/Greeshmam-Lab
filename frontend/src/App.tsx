@@ -373,7 +373,9 @@ function TrackMixer({ job }: { job: Job }) {
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
-      link.download = `mix.${format}`;
+      const sourceName = job.source_type === 'upload' ? job.filename.replace(/\.[^.]+$/, '') : job.filename;
+      const safeSourceName = sourceName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '') || 'audio';
+      link.download = response.headers.get('X-Export-Filename') || `${safeSourceName} Mix.${format}`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (reason) {

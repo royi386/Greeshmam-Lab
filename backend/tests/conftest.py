@@ -42,7 +42,7 @@ def client(tmp_path):
     settings.max_upload_bytes = 16
     settings.max_duration_seconds = 600
     settings.rate_limit_per_minute = 5
-    settings.max_active_jobs = 2
+    settings.max_active_jobs = 1
     settings.max_waiting_jobs = 2
     Base.metadata.drop_all(bind=get_engine())
     Base.metadata.create_all(bind=get_engine())

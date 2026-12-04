@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import secrets
 import shutil
 import subprocess
@@ -29,6 +30,13 @@ from app.queue import enqueue
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("audio_portal")
 STEM_NAMES = ("vocals", "drums", "bass", "guitar", "piano", "other")
+
+
+def mix_download_filename(job: AudioJob, output_format: str) -> str:
+    source_name = job.filename if job.source_url else Path(job.filename).stem
+    safe_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", source_name)
+    safe_name = re.sub(r"\s+", " ", safe_name).strip(" .")[:160].rstrip(" .")
+    return f"{safe_name or 'audio'} Mix.{output_format}"
 
 
 @asynccontextmanager
@@ -356,10 +364,12 @@ async def mix_job(
         logger.warning("Mix export failed for job %s: %s", job_id, (stderr or b"").decode("utf-8", "replace")[-1000:])
         raise HTTPException(status_code=500, detail="Audio export failed.")
 
+    download_filename = mix_download_filename(job, body.format)
     return FileResponse(
         output,
         media_type={"wav": "audio/wav", "mp3": "audio/mpeg", "flac": "audio/flac"}[body.format],
-        filename=f"mix.{body.format}",
+        filename=download_filename,
+        headers={"X-Export-Filename": download_filename},
         background=BackgroundTask(lambda: output.unlink(missing_ok=True)),
     )
 

@@ -70,7 +70,7 @@ def test_ten_minute_duration_limit_removes_upload(client, monkeypatch):
     assert list((settings.data_root / "uploads").iterdir()) == []
 
 
-def create_completed_job(settings):
+def create_completed_job(settings, filename="song.wav", source_url=None):
     job_id = str(uuid.uuid4())
     token = "test-job-access-token"
     stems_path = settings.data_root / "stems" / job_id
@@ -84,8 +84,9 @@ def create_completed_job(settings):
     session.add(AudioJob(
         id=job_id,
         token_hash=token_digest(token),
-        filename="song.wav",
+        filename=filename,
         storage_path=str(settings.data_root / "uploads" / "song.wav"),
+        source_url=source_url,
         size_bytes=10,
         duration_seconds=1,
         status="completed",
@@ -128,7 +129,28 @@ def test_mix_export_requires_token_and_applies_valid_format(client):
     )
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["x-export-filename"] == "song Mix.wav"
+    assert "filename*=utf-8''song%20Mix.wav" in response.headers["content-disposition"]
     assert response.content[:4] == b"RIFF"
+
+
+def test_mix_export_uses_youtube_title_in_download_filename(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(
+        settings,
+        filename="Night: Drive / Live",
+        source_url="https://www.youtube.com/watch?v=mGTo22ei9Ko",
+    )
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json={"stems": ["vocals"], "gains": [1.0], "format": "mp3"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-export-filename"] == "Night Drive Live Mix.mp3"
+    assert "Night%20Drive%20Live%20Mix.mp3" in response.headers["content-disposition"]
 
 
 def test_mix_export_rejects_bad_stem_and_gain(client):
@@ -181,22 +203,21 @@ def test_youtube_reference_url_queues_a_private_job_without_fetching(client):
 
 def test_queued_job_includes_position_and_start_estimate(client):
     test_client, redis, _ = client
-    redis.lists["audio:active"].extend(["active-one", "active-two"])
+    redis.lists["audio:active"].append("active-one")
     session = get_session_factory()()
-    for job_id in ("active-one", "active-two"):
-        session.add(AudioJob(
-            id=job_id,
-            token_hash=token_digest("worker-token"),
-            filename="active.wav",
-            storage_path="",
-            size_bytes=0,
-            duration_seconds=10,
-            progress=0.25,
-            status="processing",
-            started_at=utc_now(),
-            created_at=utc_now(),
-            updated_at=utc_now(),
-        ))
+    session.add(AudioJob(
+        id="active-one",
+        token_hash=token_digest("worker-token"),
+        filename="active.wav",
+        storage_path="",
+        size_bytes=0,
+        duration_seconds=10,
+        progress=0.25,
+        status="processing",
+        started_at=utc_now(),
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    ))
     session.commit()
     session.close()
 

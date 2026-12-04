@@ -18,17 +18,18 @@ class StemDeckError(RuntimeError):
 
 
 class StemDeckAdapter:
-    """HTTP adapter for the pinned StemDeck 0.21.0 API contract."""
+    """HTTP adapter for StemDeck's current container API contract."""
 
     def __init__(self, base_url: str | None = None, timeout: float = 30):
-        self.base_url = (base_url or get_settings().stemdeck_url).rstrip("/")
+        default_url = get_settings().stemdeck_urls.split(",", 1)[0].strip()
+        self.base_url = (base_url or default_url).rstrip("/")
         self.timeout = timeout
 
     def separate(self, source: Path, destination: Path, progress=None) -> str:
         client = httpx.Client(
             base_url=self.base_url,
             timeout=httpx.Timeout(connect=self.timeout, read=None, write=None, pool=self.timeout),
-            # StemDeck 0.21.0 rejects non-loopback HTTP requests unless the
+            # StemDeck rejects non-loopback HTTP requests unless the
             # originating browser scheme is HTTPS. This is an internal
             # service-to-service call, so mark the trusted Docker hop as the
             # TLS-terminated side of that origin check.

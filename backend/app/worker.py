@@ -81,7 +81,7 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
                     title = state.get("title")
                     if isinstance(duration, (int, float)) and duration > 0:
                         job.duration_seconds = float(duration)
-                    if isinstance(title, str) and title.strip():
+                    if job.source_url and isinstance(title, str) and title.strip():
                         job.filename = title.strip()[:255]
                 job.updated_at = utc_now()
                 session.commit()
