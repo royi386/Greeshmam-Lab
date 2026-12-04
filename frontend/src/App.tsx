@@ -361,6 +361,10 @@ function TrackMixer({ job }: { job: Job }) {
   const [fineTuning, setFineTuning] = useState(false);
   const [originalRanges, setOriginalRanges] = useState<Array<{ start: number; end: number }>>([]);
   const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
+  const [mixPreviewUrl, setMixPreviewUrl] = useState<string | null>(null);
+  const [mixPreviewSignature, setMixPreviewSignature] = useState('');
+  const [previewOriginal, setPreviewOriginal] = useState(false);
+  const [renderingPreview, setRenderingPreview] = useState(false);
   const [loadingOriginalAudio, setLoadingOriginalAudio] = useState(false);
   const [originalAudioError, setOriginalAudioError] = useState('');
   const [playhead, setPlayhead] = useState(0);
@@ -368,16 +372,41 @@ function TrackMixer({ job }: { job: Job }) {
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const originalAudioRef = useRef<HTMLAudioElement | null>(null);
+  const mixPreviewUrlRef = useRef<string | null>(null);
+  const mixPreviewSignatureRef = useRef('');
   const audioUrlRef = useRef<string | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const previewStems = STEMS.filter((stem) => enabled[stem] && !muted[stem] && (!solo || solo === stem));
+  const previewBody = {
+    stems: previewStems,
+    gains: previewStems.map((stem) => gains[stem] / 100),
+    format: 'mp3',
+    original_ranges: fineTuning ? originalRanges : [],
+  };
+  const previewSignature = JSON.stringify(previewBody);
+  const previewSignatureRef = useRef(previewSignature);
+  const previewOriginalRef = useRef(previewOriginal);
+  previewSignatureRef.current = previewSignature;
+  previewOriginalRef.current = previewOriginal;
+  const isCurrentMixPreview = Boolean(mixPreviewUrl && mixPreviewSignature === previewSignature);
+  const previewAudioUrl = !previewOriginal && originalRanges.length > 0 && isCurrentMixPreview
+    ? mixPreviewUrl
+    : originalAudioUrl;
 
   useEffect(() => () => {
     audioRef.current?.pause();
     originalAudioRef.current?.pause();
     void audioContextRef.current?.close();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    if (mixPreviewUrlRef.current) URL.revokeObjectURL(mixPreviewUrlRef.current);
   }, []);
+
+  useEffect(() => {
+    if (mixPreviewUrl && mixPreviewSignature !== previewSignature) {
+      originalAudioRef.current?.pause();
+    }
+  }, [mixPreviewUrl, mixPreviewSignature, previewSignature]);
 
   useEffect(() => {
     if (!fineTuning) return;
@@ -390,7 +419,10 @@ function TrackMixer({ job }: { job: Job }) {
         if (!response.ok) throw new Error('Original audio preview is unavailable.');
         objectUrl = URL.createObjectURL(await response.blob());
         if (cancelled) URL.revokeObjectURL(objectUrl);
-        else setOriginalAudioUrl(objectUrl);
+        else {
+          setOriginalAudioUrl(objectUrl);
+          setPlayhead(0);
+        }
       })
       .catch((reason) => {
         if (!cancelled) setOriginalAudioError(reason instanceof Error ? reason.message : 'Original audio preview is unavailable.');
@@ -446,6 +478,57 @@ function TrackMixer({ job }: { job: Job }) {
   function changeGain(stem: string, value: number) {
     setGains((current) => ({ ...current, [stem]: value }));
     if (playing === stem && gainNodeRef.current) gainNodeRef.current.gain.value = value / 100;
+  }
+
+  async function prepareMixedPreview(audio: HTMLAudioElement) {
+    if (previewOriginal || originalRanges.length === 0 || isCurrentMixPreview || renderingPreview ||
+      (mixPreviewSignatureRef.current === previewSignature && mixPreviewUrlRef.current)) return;
+    if (previewStems.length === 0) {
+      audio.pause();
+      setError('Enable at least one track to preview the edited mix.');
+      return;
+    }
+
+    const seekTo = audio.currentTime;
+    audio.pause();
+    setRenderingPreview(true);
+    setError('');
+    try {
+      const response = await fetch(`/api/jobs/${job.id}/mix`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
+        body: JSON.stringify(previewBody),
+      });
+      if (!response.ok) {
+        const detail = await response.json();
+        throw new Error(detail.detail ?? 'Mix preview could not be rendered.');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      if (previewSignatureRef.current !== previewSignature || previewOriginalRef.current) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      if (mixPreviewUrlRef.current) URL.revokeObjectURL(mixPreviewUrlRef.current);
+      mixPreviewUrlRef.current = url;
+      mixPreviewSignatureRef.current = previewSignature;
+      setMixPreviewUrl(url);
+      setMixPreviewSignature(previewSignature);
+      await new Promise<void>((resolve, reject) => {
+        const ready = () => resolve();
+        const failed = () => reject(new Error('Rendered mix preview could not be played.'));
+        audio.addEventListener('loadedmetadata', ready, { once: true });
+        audio.addEventListener('error', failed, { once: true });
+        audio.src = url;
+        audio.load();
+        if (audio.readyState >= 1) resolve();
+      });
+      audio.currentTime = Math.min(seekTo, Math.max(0, audio.duration - 0.05));
+      await audio.play();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Mix preview could not be rendered.');
+    } finally {
+      setRenderingPreview(false);
+    }
   }
 
   async function exportMix() {
@@ -524,6 +607,13 @@ function TrackMixer({ job }: { job: Job }) {
           <input type="checkbox" checked={fineTuning} onChange={(event) => {
             setOriginalAudioUrl(null);
             setPlayhead(0);
+            if (!event.target.checked && mixPreviewUrlRef.current) {
+              URL.revokeObjectURL(mixPreviewUrlRef.current);
+              mixPreviewUrlRef.current = null;
+              mixPreviewSignatureRef.current = '';
+              setMixPreviewUrl(null);
+              setMixPreviewSignature('');
+            }
             setFineTuning(event.target.checked);
           }} />
           <span>Fine tune original audio</span>
@@ -531,15 +621,27 @@ function TrackMixer({ job }: { job: Job }) {
         </label>
       </div>
       {fineTuning && <div className="fine-tune-panel">
-        <p>Preview the original recording and seek to a moment, then use the playhead to mark section boundaries.</p>
+        <p>Press play to preview the edited mix: selected ranges use the original audio, and the rest follows the stem controls.</p>
+        <label className="original-preview-toggle">
+          <input type="checkbox" checked={previewOriginal} onChange={(event) => setPreviewOriginal(event.target.checked)} />
+          Listen to unedited original while finding another section
+        </label>
         {originalAudioUrl && <div className="original-audio-preview">
           <audio
             ref={originalAudioRef}
-            src={originalAudioUrl}
+            src={previewAudioUrl ?? undefined}
             controls
             preload="metadata"
+            onPlay={(event) => void prepareMixedPreview(event.currentTarget)}
             onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
-            onLoadedMetadata={(event) => setPlayhead(event.currentTarget.currentTime)}
+            onLoadedMetadata={(event) => {
+              const audio = event.currentTarget;
+              const restoreTime = clampTime(playhead);
+              if (restoreTime > 0 && Math.abs(audio.currentTime - restoreTime) > 0.5) {
+                audio.currentTime = Math.min(restoreTime, Math.max(0, audio.duration - 0.05));
+              }
+              setPlayhead(audio.currentTime);
+            }}
           />
           <div className="audio-timeline">
             <span>{formatAudioTime(playhead)}</span>
@@ -559,6 +661,7 @@ function TrackMixer({ job }: { job: Job }) {
             <span>{formatAudioTime(songDuration)}</span>
           </div>
         </div>}
+        {renderingPreview && <p>Rendering edited-mix preview…</p>}
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
         {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}
