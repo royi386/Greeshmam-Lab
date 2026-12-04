@@ -349,7 +349,7 @@ function TrackMixer({ job }: { job: Job }) {
   const [solo, setSolo] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
-  const [format, setFormat] = useState('wav');
+  const [format, setFormat] = useState('mp3');
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);

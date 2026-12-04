@@ -54,7 +54,7 @@ app = FastAPI(title="Audio Portal API", version="0.1.0", lifespan=lifespan)
 class MixRequest(BaseModel):
     stems: list[str] = Field(min_length=1, max_length=6)
     gains: list[float] = Field(min_length=1, max_length=6)
-    format: str = "wav"
+    format: str = "mp3"
 
 
 class YoutubeJobRequest(BaseModel):
