@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import mimetypes
 import re
 import secrets
 import shutil
@@ -14,11 +15,12 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from redis import Redis
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from app.audio import AudioValidationError, canonical_youtube_url, inspect_audio_file, validate_extension
 from app.config import get_settings
@@ -26,10 +28,29 @@ from app.database import get_db, initialize_database
 from app.estimates import queue_timing
 from app.models import AudioJob, utc_now
 from app.queue import enqueue
+from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("audio_portal")
 STEM_NAMES = ("vocals", "drums", "bass", "guitar", "piano", "other")
+
+
+async def measure_average_volume(command: list[str]) -> float | None:
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await asyncio.wait_for(process.communicate(), timeout=600)
+    if process.returncode != 0:
+        logger.warning("Audio level analysis failed: %s", (stderr or b"").decode("utf-8", "replace")[-1200:])
+        return None
+    match = re.search(rb"mean_volume:\s*(-?inf|-?\d+(?:\.\d+)?)\s*dB", stderr or b"")
+    if not match or match.group(1) in {b"-inf", b"inf"}:
+        return None
+    level = float(match.group(1))
+    return None if level <= -70 else level
 
 
 def mix_download_filename(job: AudioJob, output_format: str) -> str:
@@ -51,10 +72,22 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Audio Portal API", version="0.1.0", lifespan=lifespan)
 
 
+class OriginalRange(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_range(self):
+        if self.end <= self.start:
+            raise ValueError("Range end must be after its start.")
+        return self
+
+
 class MixRequest(BaseModel):
     stems: list[str] = Field(min_length=1, max_length=6)
     gains: list[float] = Field(min_length=1, max_length=6)
     format: str = "mp3"
+    original_ranges: list[OriginalRange] = Field(default_factory=list, max_length=20)
 
 
 class YoutubeJobRequest(BaseModel):
@@ -296,6 +329,44 @@ def get_stem(
     return FileResponse(path, media_type="audio/wav", filename=f"{name}.wav")
 
 
+@app.get("/api/jobs/{job_id}/source")
+async def get_job_source(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    if job.status != "completed":
+        raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+    if not job.storage_path and job.source_url:
+        settings = get_settings()
+        path = settings.data_root / "extracted" / job.id / "original.mp3"
+        try:
+            await run_in_threadpool(
+                download_youtube_audio,
+                job.source_url,
+                path,
+                settings.max_duration_seconds,
+            )
+        except YoutubeAudioError as error:
+            logger.warning("Could not restore the source preview for job %s: %s", job.id, error)
+            raise HTTPException(status_code=502, detail="Could not retrieve the original YouTube audio.") from error
+        job.storage_path = str(path)
+        db.commit()
+    if not job.storage_path:
+        raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+    path = Path(job.storage_path).resolve()
+    allowed_roots = [
+        (get_settings().data_root / "uploads").resolve(),
+        (get_settings().data_root / "extracted").resolve(),
+    ]
+    if not any(path.is_relative_to(root) for root in allowed_roots) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+    media_type = "audio/wav" if path.suffix.lower() == ".wav" else mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type)
+
+
 @app.post("/api/jobs/{job_id}/mix")
 async def mix_job(
     job_id: str,
@@ -313,6 +384,18 @@ async def mix_job(
         raise HTTPException(status_code=422, detail="Choose valid, unique stems.")
     if len(body.stems) != len(body.gains) or any(not 0 <= gain <= 1.5 for gain in body.gains):
         raise HTTPException(status_code=422, detail="Each stem needs a volume between 0% and 150%.")
+    original_path = None
+    for item in body.original_ranges:
+        if item.end > job.duration_seconds:
+            raise HTTPException(status_code=422, detail="Fine tuning ranges must be within the song duration.")
+    if body.original_ranges:
+        allowed_roots = [
+            (get_settings().data_root / "uploads").resolve(),
+            (get_settings().data_root / "extracted").resolve(),
+        ]
+        original_path = Path(job.storage_path).resolve()
+        if not any(original_path.is_relative_to(root) for root in allowed_roots) or not original_path.is_file():
+            raise HTTPException(status_code=404, detail="The original audio is no longer available for fine tuning.")
 
     stems_root = Path(job.stems_path).resolve()
     if not stems_root.is_relative_to((get_settings().data_root / "stems").resolve()):
@@ -326,14 +409,55 @@ async def mix_job(
 
     output = get_settings().data_root / "exports" / job_id / f"mix-{uuid.uuid4().hex}.{body.format}"
     output.parent.mkdir(parents=True, exist_ok=True)
-    filters = ";".join(
+    stem_filters = ";".join(
         f"[{index}:a]volume={gain:.6f}[a{index}]" for index, gain in enumerate(body.gains)
     )
-    labels = "".join(f"[a{index}]" for index in range(len(inputs)))
-    filters += f";{labels}amix=inputs={len(inputs)}:duration=longest:normalize=0[mix]"
+    stem_labels = "".join(f"[a{index}]" for index in range(len(inputs)))
+    stem_filters += f";{stem_labels}amix=inputs={len(inputs)}:duration=longest:normalize=0[stem_mix]"
     command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
     for path in inputs:
         command.extend(["-i", str(path)])
+    filters = stem_filters
+    if original_path:
+        command.extend(["-i", str(original_path)])
+        original_index = len(inputs)
+        enabled_ranges = "+".join(
+            f"between(t,{item.start:.3f},{item.end:.3f})" for item in body.original_ranges
+        )
+        target_selection = f"not({enabled_ranges})"
+        analysis_graph = f"{stem_filters};[stem_mix]aselect='{target_selection}',volumedetect[analysis]"
+        analysis_command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info"]
+        for path in inputs:
+            analysis_command.extend(["-i", str(path)])
+        analysis_command.extend([
+            "-filter_complex", analysis_graph, "-map", "[analysis]", "-f", "null", "-",
+        ])
+        original_analysis = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info",
+            "-i", str(original_path), "-af", f"aselect='{enabled_ranges}',volumedetect",
+            "-f", "null", "-",
+        ]
+        original_gain = 1.0
+        try:
+            stem_level = await measure_average_volume(analysis_command)
+            if stem_level is None:
+                # If the selected ranges cover the whole source, compare against the full stem mix.
+                filter_index = analysis_command.index("-filter_complex") + 1
+                analysis_command[filter_index] = f"{stem_filters};[stem_mix]aselect='1',volumedetect[analysis]"
+                stem_level = await measure_average_volume(analysis_command)
+            original_level = await measure_average_volume(original_analysis)
+            if stem_level is not None and original_level is not None:
+                original_gain = min(4.0, max(0.01, 10 ** ((stem_level - original_level) / 20)))
+        except (OSError, TimeoutError) as error:
+            logger.warning("Could not match original audio level for job %s: %s", job_id, error)
+
+        # Replace the stem mix inside selected ranges. Match the original's average
+        # level to the active stem mix outside them to avoid a loudness jump.
+        filters += f";[stem_mix]volume=0:enable='{enabled_ranges}'[stems]"
+        filters += f";[{original_index}:a]volume={original_gain:.6f},volume=0:enable='not({enabled_ranges})'[original]"
+        filters += ";[stems][original]amix=inputs=2:duration=longest:normalize=0[mix]"
+    else:
+        filters += ";[stem_mix]anull[mix]"
     command.extend(["-filter_complex", filters, "-map", "[mix]"])
     if body.format == "wav":
         command.extend(["-c:a", "pcm_s16le"])

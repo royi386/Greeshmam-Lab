@@ -37,6 +37,12 @@ function formatDuration(seconds: number) {
   return `${minutes}:${remainder}`;
 }
 
+function formatAudioTime(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = (seconds % 60).toFixed(1).padStart(4, '0');
+  return `${minutes}:${remainder}`;
+}
+
 function formatEta(seconds: number | null | undefined) {
   if (seconds == null || seconds <= 0) return 'starting shortly';
   if (seconds < 60) return 'under a minute';
@@ -343,6 +349,8 @@ export default function App() {
 
 function TrackMixer({ job }: { job: Job }) {
   const titleId = `mixer-title-${job.id}`;
+  const songDuration = Math.max(0, job.duration_seconds);
+  const clampTime = (time: number) => Math.min(songDuration, Math.max(0, Number.isFinite(time) ? time : 0));
   const [enabled, setEnabled] = useState<Record<string, boolean>>(() => Object.fromEntries(STEMS.map((stem) => [stem, true])));
   const [gains, setGains] = useState<Record<string, number>>(() => Object.fromEntries(STEMS.map((stem) => [stem, 100])));
   const [muted, setMuted] = useState<Record<string, boolean>>({});
@@ -350,18 +358,52 @@ function TrackMixer({ job }: { job: Job }) {
   const [playing, setPlaying] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [format, setFormat] = useState('mp3');
+  const [fineTuning, setFineTuning] = useState(false);
+  const [originalRanges, setOriginalRanges] = useState<Array<{ start: number; end: number }>>([]);
+  const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
+  const [loadingOriginalAudio, setLoadingOriginalAudio] = useState(false);
+  const [originalAudioError, setOriginalAudioError] = useState('');
+  const [playhead, setPlayhead] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const originalAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
 
   useEffect(() => () => {
     audioRef.current?.pause();
+    originalAudioRef.current?.pause();
     void audioContextRef.current?.close();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!fineTuning) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setOriginalAudioError('');
+    setLoadingOriginalAudio(true);
+    void fetch(`/api/jobs/${job.id}/source`, { headers: { 'X-Job-Token': job.access_token } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Original audio preview is unavailable.');
+        objectUrl = URL.createObjectURL(await response.blob());
+        if (cancelled) URL.revokeObjectURL(objectUrl);
+        else setOriginalAudioUrl(objectUrl);
+      })
+      .catch((reason) => {
+        if (!cancelled) setOriginalAudioError(reason instanceof Error ? reason.message : 'Original audio preview is unavailable.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOriginalAudio(false);
+      });
+    return () => {
+      cancelled = true;
+      originalAudioRef.current?.pause();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [fineTuning, job.id, job.access_token]);
 
   async function preview(stem: string) {
     setError('');
@@ -418,7 +460,7 @@ function TrackMixer({ job }: { job: Job }) {
       const response = await fetch(`/api/jobs/${job.id}/mix`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
-        body: JSON.stringify({ stems: selected, gains: selected.map((stem) => gains[stem] / 100), format }),
+        body: JSON.stringify({ stems: selected, gains: selected.map((stem) => gains[stem] / 100), format, original_ranges: fineTuning ? originalRanges : [] }),
       });
       if (!response.ok) {
         const detail = await response.json();
@@ -477,6 +519,67 @@ function TrackMixer({ job }: { job: Job }) {
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
         <button className="export-button" type="button" disabled={exporting} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
+      <div className="fine-tune-toggle">
+        <label>
+          <input type="checkbox" checked={fineTuning} onChange={(event) => {
+            setOriginalAudioUrl(null);
+            setPlayhead(0);
+            setFineTuning(event.target.checked);
+          }} />
+          <span>Fine tune original audio</span>
+          <span className="fine-tune-description">Restore the source audio in selected sections</span>
+        </label>
+      </div>
+      {fineTuning && <div className="fine-tune-panel">
+        <p>Preview the original recording and seek to a moment, then use the playhead to mark section boundaries.</p>
+        {originalAudioUrl && <div className="original-audio-preview">
+          <audio
+            ref={originalAudioRef}
+            src={originalAudioUrl}
+            controls
+            preload="metadata"
+            onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
+            onLoadedMetadata={(event) => setPlayhead(event.currentTarget.currentTime)}
+          />
+          <div className="audio-timeline">
+            <span>{formatAudioTime(playhead)}</span>
+            <input
+              type="range"
+              min="0"
+              max={songDuration}
+              step="0.1"
+              value={clampTime(playhead)}
+              aria-label="Original audio timeline"
+              onChange={(event) => {
+                const time = clampTime(Number(event.target.value));
+                if (originalAudioRef.current) originalAudioRef.current.currentTime = time;
+                setPlayhead(time);
+              }}
+            />
+            <span>{formatAudioTime(songDuration)}</span>
+          </div>
+        </div>}
+        {loadingOriginalAudio && <p>Loading original audio preview…</p>}
+        {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
+        {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}
+        {originalRanges.map((range, index) => <div className="fine-tune-range" key={index}>
+          <label>START <input type="number" min="0" max={songDuration} step="0.1" value={range.start} onChange={(event) => {
+            const value = clampTime(Number(event.target.value));
+            setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: value } : item));
+          }} /></label>
+          <button className="mark-time-button" type="button" disabled={!originalAudioUrl} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set start here</button>
+          <label>END <input type="number" min="0" max={songDuration} step="0.1" value={range.end} onChange={(event) => {
+            const value = clampTime(Number(event.target.value));
+            setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: value } : item));
+          }} /></label>
+          <button className="mark-time-button" type="button" disabled={!originalAudioUrl} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set end here</button>
+          <button className="text-toggle" type="button" aria-label={`Remove section ${index + 1}`} onClick={() => setOriginalRanges((current) => current.filter((_, row) => row !== index))}>REMOVE</button>
+        </div>)}
+        <button className="add-range-button" type="button" disabled={originalRanges.length >= 20 || (originalRanges.at(-1)?.end ?? 0) >= songDuration} onClick={() => setOriginalRanges((current) => {
+          const start = current.at(-1)?.end ?? 0;
+          return [...current, { start, end: Math.min(start + 10, songDuration) }];
+        })}><Plus size={14} /> Add section</button>
+      </div>}
       {error && <div className="feedback error" role="alert"><X size={16} />{error}</div>}
     </section>
   );

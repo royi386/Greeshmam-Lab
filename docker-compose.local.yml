@@ -1,23 +1,21 @@
+# Build the frontend from this checkout for local development.
+# The base Compose file remains registry-based for normal deployments.
 services:
   frontend:
-    image: auxmix-frontend:local
-    pull_policy: build
+    image: audio-portal-frontend-local:local
     build:
       context: ./frontend
       dockerfile: Dockerfile
-
+    pull_policy: build
   backend:
-    image: auxmix-backend:local
-    pull_policy: build
+    image: audio-portal-backend-local:local
     build:
       context: ./backend
       dockerfile: Dockerfile
-      target: runtime
-
+    pull_policy: build
   worker:
-    image: auxmix-backend:local
-    pull_policy: build
+    image: audio-portal-backend-local:local
     build:
       context: ./backend
       dockerfile: Dockerfile
-      target: runtime
+    pull_policy: build

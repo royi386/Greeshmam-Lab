@@ -12,6 +12,7 @@ from app.database import get_session_factory, initialize_database
 from app.models import AudioJob, utc_now
 from app.queue import ACTIVE_KEY, WAITING_KEY
 from app.stemdeck import StemDeckAdapter, StemDeckError
+from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
 logger = logging.getLogger("audio_portal.worker")
 
@@ -29,6 +30,7 @@ def cleanup_expired_jobs() -> None:
                     Path(job.storage_path).unlink(missing_ok=True)
                 if job.stems_path:
                     shutil.rmtree(job.stems_path, ignore_errors=True)
+                shutil.rmtree(settings.data_root / "extracted" / job.id, ignore_errors=True)
                 shutil.rmtree(settings.data_root / "exports" / job.id, ignore_errors=True)
                 session.delete(job)
         session.commit()
@@ -88,6 +90,11 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
 
             adapter = StemDeckAdapter(base_url=stemdeck_url)
             if job.source_url:
+                source_path = settings.data_root / "extracted" / job_id / "original.mp3"
+                duration = download_youtube_audio(job.source_url, source_path, settings.max_duration_seconds)
+                job.storage_path = str(source_path)
+                job.duration_seconds = duration
+                session.commit()
                 job.stemdeck_job_id = adapter.separate_url(job.source_url, output_path, report)
             else:
                 adapter.separate(Path(job.storage_path), output_path, report)
@@ -96,7 +103,7 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
             job.progress = 1.0
             job.progress_stage = "Complete"
             job.error_message = None
-        except (StemDeckError, OSError) as error:
+        except (StemDeckError, YoutubeAudioError, OSError) as error:
             job.status = "failed"
             job.error_message = str(error)
             logger.warning("StemDeck failed job %s: %s", job_id, error)

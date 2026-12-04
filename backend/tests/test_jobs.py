@@ -1,6 +1,11 @@
+import array
+import io
+import math
 import subprocess
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
+import wave
 
 from app.database import get_session_factory
 from app.main import get_client_ip, token_digest
@@ -80,12 +85,20 @@ def create_completed_job(settings, filename="song.wav", source_url=None):
         check=True,
         capture_output=True,
     )
+    source_folder = "extracted" if source_url else "uploads"
+    upload_path = settings.data_root / source_folder / (f"{job_id}/original.wav" if source_url else "song.wav")
+    upload_path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-y", str(upload_path)],
+        check=True,
+        capture_output=True,
+    )
     session = get_session_factory()()
     session.add(AudioJob(
         id=job_id,
         token_hash=token_digest(token),
         filename=filename,
-        storage_path=str(settings.data_root / "uploads" / "song.wav"),
+        storage_path=str(upload_path),
         source_url=source_url,
         size_bytes=10,
         duration_seconds=1,
@@ -114,6 +127,54 @@ def test_stem_download_requires_job_token(client):
         f"/api/jobs/{job_id}/stems/../../song.wav",
         headers={"X-Job-Token": token},
     ).status_code in {404, 405}
+
+
+def test_original_source_preview_requires_job_token(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+
+    assert test_client.get(f"/api/jobs/{job_id}/source").status_code == 404
+    response = test_client.get(
+        f"/api/jobs/{job_id}/source",
+        headers={"X-Job-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content[:4] == b"RIFF"
+
+
+def test_original_source_preview_restores_missing_youtube_copy(client, monkeypatch):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(
+        settings,
+        filename="Night Drive",
+        source_url="https://www.youtube.com/watch?v=mGTo22ei9Ko",
+    )
+    session = get_session_factory()()
+    job = session.get(AudioJob, job_id)
+    Path(job.storage_path).unlink(missing_ok=True)
+    job.storage_path = ""
+    session.commit()
+    session.close()
+
+    def fake_download(_url, destination, _max_duration):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"ID3test")
+        return 1.0
+
+    monkeypatch.setattr("app.main.download_youtube_audio", fake_download)
+    response = test_client.get(
+        f"/api/jobs/{job_id}/source",
+        headers={"X-Job-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.content == b"ID3test"
+    session = get_session_factory()()
+    assert session.get(AudioJob, job_id).storage_path.endswith("original.mp3")
+    session.close()
 
 
 def test_mix_export_requires_token_and_applies_valid_format(client):
@@ -151,6 +212,100 @@ def test_mix_export_uses_youtube_title_in_download_filename(client):
     assert response.status_code == 200
     assert response.headers["x-export-filename"] == "Night Drive Live Mix.mp3"
     assert "Night%20Drive%20Live%20Mix.mp3" in response.headers["content-disposition"]
+
+
+def test_mix_export_adds_original_audio_in_selected_ranges(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json={"stems": ["vocals"], "gains": [0], "format": "wav", "original_ranges": [{"start": 0.2, "end": 0.8}]},
+    )
+
+    assert response.status_code == 200
+    with wave.open(io.BytesIO(response.content), "rb") as rendered:
+        rate = rendered.getframerate()
+        channels = rendered.getnchannels()
+        samples = array.array("h")
+        samples.frombytes(rendered.readframes(rendered.getnframes()))
+
+    def rms(start, end):
+        first = int(start * rate) * channels
+        last = int(end * rate) * channels
+        interval = samples[first:last]
+        return math.sqrt(sum(sample * sample for sample in interval) / max(1, len(interval)))
+
+    assert rms(0.05, 0.15) < 1
+    assert rms(0.3, 0.7) > 100
+    assert rms(0.85, 0.95) < 1
+
+
+def test_mix_export_matches_original_level_to_stem_mix(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+    drums = settings.data_root / "stems" / job_id / "drums.wav"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-af", "volume=0.1", "-y", str(drums)],
+        check=True,
+        capture_output=True,
+    )
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json={"stems": ["vocals", "drums"], "gains": [0, 1], "format": "wav", "original_ranges": [{"start": 0.2, "end": 0.8}]},
+    )
+
+    assert response.status_code == 200
+    with wave.open(io.BytesIO(response.content), "rb") as rendered:
+        rate = rendered.getframerate()
+        channels = rendered.getnchannels()
+        samples = array.array("h")
+        samples.frombytes(rendered.readframes(rendered.getnframes()))
+
+    def rms(start, end):
+        first = int(start * rate) * channels
+        last = int(end * rate) * channels
+        interval = samples[first:last]
+        return math.sqrt(sum(sample * sample for sample in interval) / max(1, len(interval)))
+
+    outside_level = rms(0.05, 0.15)
+    selected_level = rms(0.3, 0.7)
+    assert outside_level > 100
+    assert abs(selected_level - outside_level) / outside_level < 0.2
+
+
+def test_mix_export_restores_original_youtube_audio_in_selected_ranges(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(
+        settings,
+        filename="Night Drive",
+        source_url="https://www.youtube.com/watch?v=mGTo22ei9Ko",
+    )
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json={"stems": ["vocals"], "gains": [0], "format": "wav", "original_ranges": [{"start": 0.2, "end": 0.8}]},
+    )
+
+    assert response.status_code == 200
+    assert response.content[:4] == b"RIFF"
+
+
+def test_mix_export_rejects_out_of_duration_original_range(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/mix",
+        headers={"X-Job-Token": token},
+        json={"stems": ["vocals"], "gains": [1], "original_ranges": [{"start": 0.5, "end": 1.5}]},
+    )
+
+    assert response.status_code == 422
 
 
 def test_mix_export_rejects_bad_stem_and_gain(client):

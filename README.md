@@ -33,6 +33,7 @@ Compose uses StemDeck's floating `latest` image tag. It is configured CPU-only w
 - `GET /api/jobs/{job_id}` — reads job status with the `X-Job-Token` header.
 - `GET /api/jobs/{job_id}/events` — token-protected Server-Sent Events status stream consumed by the frontend.
 - `GET /api/jobs/{job_id}/stems/{name}.wav` — token-protected individual stem download (`vocals`, `drums`, `bass`, `guitar`, `piano`, or `other`).
+- `GET /api/jobs/{job_id}/source` — token-protected original audio preview used by the fine-tuning timeline.
 - `POST /api/jobs/{job_id}/mix` — token-protected FFmpeg export of selected stems and gains as WAV, MP3, or FLAC.
 
 Anonymous job access uses a random capability token; only its SHA-256 digest is stored. The API enforces a 400 MiB and 10-minute limit, extension and FFprobe content validation, a per-client rate limit, one active processing job, and two waiting slots. Jobs run in FIFO order through one worker and one StemDeck instance. Audio files are addressed on disk by a generated UUID, not by the supplied filename.
@@ -43,7 +44,7 @@ The portal keeps each accepted job and its access token in that browser's local 
 
 The workers integrate with StemDeck's HTTP API (`POST /api/jobs` for files or validated YouTube URLs, SSE job events, and six `/stems/{name}.wav` routes). Since Compose follows the floating `latest` tag, check the adapter against upstream API changes when updating the image. StemDeck is AGPL-3.0-only; network deployments must meet its source-offer requirements. Only submit YouTube content you are authorized to process and comply with applicable platform terms.
 
-The mixer offers individual stem preview, enable/solo/mute/volume controls, and aligned FFmpeg export. YouTube URLs pass a strict host/ID allowlist and are handed to StemDeck's own URL validator/downloader. To install the PWA on Android, open the portal through an HTTPS domain in Chrome and choose **Install app** from the portal or browser menu; plain HTTP access by LAN IP is not an installable secure origin. Behind Nginx Proxy Manager, set `TRUSTED_PROXY_HOPS=2` only when the proxy overwrites/extends `X-Forwarded-For` as expected; local development defaults to trusting no forwarded hops. This is a development stack, not a public-ready service.
+The mixer offers individual stem preview, enable/solo/mute/volume controls, and aligned FFmpeg export. Fine tuning can restore original audio in up to 20 selected time ranges for uploaded and YouTube sources. YouTube URLs pass a strict host/ID allowlist, and yt-dlp stores a temporary source copy for export while StemDeck performs separation. To install the PWA on Android, open the portal through an HTTPS domain in Chrome and choose **Install app** from the portal or browser menu; plain HTTP access by LAN IP is not an installable secure origin. Behind Nginx Proxy Manager, set `TRUSTED_PROXY_HOPS=2` only when the proxy overwrites/extends `X-Forwarded-For` as expected; local development defaults to trusting no forwarded hops. This is a development stack, not a public-ready service.
 
 ## Tests
 
