@@ -47,3 +47,11 @@ def initialize_database() -> None:
             connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN stems_path TEXT"))
         if "source_url" not in columns:
             connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN source_url TEXT"))
+        if "progress" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN progress FLOAT NOT NULL DEFAULT 0"))
+        if "progress_stage" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN progress_stage VARCHAR(128)"))
+        if "started_at" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN started_at TIMESTAMP WITH TIME ZONE"))
+        if "completed_at" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN completed_at TIMESTAMP WITH TIME ZONE"))

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, Radio, Upload, Volume2, X } from 'lucide-react';
+import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, Radio, Smartphone, Upload, Volume2, X } from 'lucide-react';
 
 type Job = {
   id: string;
@@ -8,12 +8,21 @@ type Job = {
   duration_seconds: number;
   status: 'queued' | 'processing' | 'failed' | 'completed';
   source_type?: 'upload' | 'youtube';
+  progress?: number;
+  progress_stage?: string | null;
+  queue_position?: number | null;
+  estimated_start_seconds?: number | null;
   error?: string | null;
   access_token: string;
 };
 
 const MAX_FILE_BYTES = 400 * 1024 * 1024;
 const STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'] as const;
+
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+};
 
 function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -25,14 +34,47 @@ function formatDuration(seconds: number) {
   return `${minutes}:${remainder}`;
 }
 
+function formatEta(seconds: number | null | undefined) {
+  if (seconds == null || seconds <= 0) return 'starting shortly';
+  if (seconds < 60) return 'under a minute';
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `about ${minutes} min`;
+  return `about ${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
+}
+
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
-  const [sourceMode, setSourceMode] = useState<'file' | 'youtube'>('file');
+  const [sourceMode, setSourceMode] = useState<'file' | 'youtube'>('youtube');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [error, setError] = useState('');
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    }
+    const beforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPromptEvent);
+    };
+    const installed = () => setInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', beforeInstall);
+    window.addEventListener('appinstalled', installed);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', beforeInstall);
+      window.removeEventListener('appinstalled', installed);
+    };
+  }, []);
+
+  async function installApp() {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') setInstallPrompt(null);
+  }
 
   useEffect(() => {
     if (!job || ['failed', 'completed'].includes(job.status)) return;
@@ -128,7 +170,10 @@ export default function App() {
           <span className="brand-mark"><AudioLines size={18} strokeWidth={2.2} /></span>
           <span>stemroom<span className="brand-period">.</span></span>
         </a>
-        <div className="topbar-right"><span className="service-dot" />LOCAL WORKSPACE</div>
+        <div className="topbar-right">
+          {installPrompt && <button className="install-button" type="button" onClick={() => void installApp()}><Smartphone size={14} /> Install app</button>}
+          <span className="service-dot" />LOCAL WORKSPACE
+        </div>
       </header>
 
       <section className="intro" id="home">
@@ -142,8 +187,8 @@ export default function App() {
           <div><p className="section-index">01 — SOURCE</p><h2 id="intake-title">Bring in a track</h2></div>
           <div className="source-tools">
             <div className="source-tabs" role="group" aria-label="Source type">
-              <button type="button" aria-pressed={sourceMode === 'file'} disabled={isUploading} onClick={() => setSourceMode('file')}><Upload size={13} /> File</button>
               <button type="button" aria-pressed={sourceMode === 'youtube'} disabled={isUploading} onClick={() => setSourceMode('youtube')}><Link2 size={13} /> YouTube</button>
+              <button type="button" aria-pressed={sourceMode === 'file'} disabled={isUploading} onClick={() => setSourceMode('file')}><Upload size={13} /> File</button>
             </div>
             {sourceMode === 'file' && <span className="formats">MP3 · WAV · FLAC · M4A · OGG · OPUS</span>}
           </div>
@@ -159,7 +204,7 @@ export default function App() {
             <div className="drop-icon">{isUploading ? <LoaderCircle className="spin" size={22} /> : <Upload size={21} />}</div>
             <div className="drop-message">
               <h3>{isUploading ? 'Sending your audio…' : 'Drop an audio file here'}</h3>
-              <p>{isUploading ? 'Checking file and preparing a private job.' : 'Up to 400 MB · no longer than 30 minutes'}</p>
+              <p>{isUploading ? 'Checking file and preparing a private job.' : 'Up to 400 MB · no longer than 10 minutes'}</p>
             </div>
             <button className="browse-button" type="button" disabled={isUploading} onClick={() => inputRef.current?.click()}>
               <Plus size={16} /> Choose file
@@ -209,6 +254,25 @@ export default function App() {
             </div>
             <button className="remove-button" type="button" aria-label="Dismiss this session" onClick={() => setJob(null)}><X size={16} /></button>
             {job.error && <p className="job-error">{job.error}</p>}
+            {job.status === 'queued' && job.queue_position != null && (
+              <div className="queue-estimate" role="status">
+                <Clock3 size={14} /> In queue · position {job.queue_position} · estimated start {formatEta(job.estimated_start_seconds)}
+                <span>Estimate may change as jobs finish.</span>
+              </div>
+            )}
+            {job.status === 'processing' && (() => {
+              const progress = Math.max(0, Math.min(1, job.progress ?? 0));
+              const percentage = Math.round(progress * 100);
+              return (
+                <div className="process-progress" role="status">
+                  <div className="progress-label"><span>{job.progress_stage || 'Separating audio'}</span><strong>{percentage}%</strong></div>
+                  <div className="progress-track" role="progressbar" aria-label="Audio separation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
+                    <span style={{ width: `${percentage}%` }} />
+                  </div>
+                  <p>Your audio is processing. You can leave this page open; no need to submit it again.</p>
+                </div>
+              );
+            })()}
           </article>
         )}
       </section>

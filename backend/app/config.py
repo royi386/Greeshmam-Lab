@@ -9,13 +9,14 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     data_root: Path = Path("./data")
     max_upload_bytes: int = 400 * 1024 * 1024
-    max_duration_seconds: int = 30 * 60
+    max_duration_seconds: int = 10 * 60
     rate_limit_per_minute: int = 5
     trusted_proxy_hops: int = 0
-    max_active_jobs: int = 1
+    max_active_jobs: int = 2
     max_waiting_jobs: int = 2
     job_ttl_hours: int = 24
-    stemdeck_url: str = "http://localhost:8001"
+    stemdeck_urls: str = "http://localhost:8001,http://localhost:8002"
+    estimate_seconds_per_audio_second: float = 6.0
 
     model_config = SettingsConfigDict(env_file=None, case_sensitive=False)
 

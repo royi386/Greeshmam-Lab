@@ -1,6 +1,6 @@
 # Stemroom Audio Portal
 
-A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and Docker Compose. It includes upload/job intake, a pinned StemDeck adapter, per-job progress, six-stem preview controls, and FFmpeg mix export.
+A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and Docker Compose. It includes YouTube-first intake, token-protected jobs, live progress and queue estimates, six-stem preview controls, FFmpeg mix export, and Android-installable PWA support.
 
 ## Deploy with Docker Desktop
 
@@ -20,7 +20,7 @@ The `Test and publish Docker images` GitHub Actions workflow runs the backend te
 
 The published `auxmix` container package is public. Its images support anonymous GHCR pulls, so another PC does not need a GitHub login.
 
-The API, PostgreSQL, Redis, and StemDeck have no published host ports. Only the frontend is exposed. Uploaded files and copied stems are stored in the `audio_data` volume and automatically removed after 24 hours by the worker. Database, Redis, StemDeck jobs, and model-cache data use separate persistent volumes.
+The API, PostgreSQL, Redis, and both StemDeck workers have no published host ports. Only the frontend is exposed on port 4444. Uploaded files and copied stems are stored in the `audio_data` volume and automatically removed after 24 hours by the worker. Database, each StemDeck job store, and the shared model cache use persistent volumes.
 
 Compose tracks StemDeck's `latest` image tag and checks it during `docker compose up`; the current upstream release is `0.21.0`, which matches the API contract tested by this adapter. StemDeck's published CPU image is approximately 3.4 GB. It is configured CPU-only with WAV stem output to match the portal's preview and export routes. Its model cache persists in the `stemdeck_models` volume.
 
@@ -35,13 +35,13 @@ Compose tracks StemDeck's `latest` image tag and checks it during `docker compos
 - `GET /api/jobs/{job_id}/stems/{name}.wav` — token-protected individual stem download (`vocals`, `drums`, `bass`, `guitar`, `piano`, or `other`).
 - `POST /api/jobs/{job_id}/mix` — token-protected FFmpeg export of selected stems and gains as WAV, MP3, or FLAC.
 
-Anonymous job access uses a random capability token; only its SHA-256 digest is stored. The API enforces a 400 MiB and 30-minute limit, extension and FFprobe content validation, a per-client rate limit, and one active plus two waiting queue slots. The 400 MiB ceiling is hard-coded in pinned StemDeck v0.21.0; the portal cap matches it so uploads are not accepted and then rejected downstream. Audio files are addressed on disk by a generated UUID, not by the supplied filename.
+Anonymous job access uses a random capability token; only its SHA-256 digest is stored. The API enforces a 400 MiB and 10-minute limit, extension and FFprobe content validation, a per-client rate limit, two active processing lanes, and two waiting slots. Each lane has its own StemDeck instance because StemDeck processes one separation at a time per instance. Audio files are addressed on disk by a generated UUID, not by the supplied filename.
 
 ## Current limitation
 
-The worker integrates with StemDeck 0.21.0's internal HTTP API (`POST /api/jobs` for files or validated YouTube URLs, SSE job events, and six `/stems/{name}.wav` routes). Keep the adapter aligned when deliberately upgrading the pinned image. StemDeck is AGPL-3.0-only; network deployments must meet its source-offer requirements. The current release has a hard-coded 400 MiB upload cap, so the portal cap is 400 MiB rather than the requested 500 MB. Only submit YouTube content you are authorized to process and comply with applicable platform terms.
+The workers integrate with StemDeck's internal HTTP API (`POST /api/jobs` for files or validated YouTube URLs, SSE job events, and six `/stems/{name}.wav` routes). The current upstream release is 0.21.0; review the adapter before accepting a new floating `latest` image. StemDeck is AGPL-3.0-only; network deployments must meet its source-offer requirements. Only submit YouTube content you are authorized to process and comply with applicable platform terms.
 
-The mixer offers individual stem preview, enable/solo/mute/volume controls, and aligned FFmpeg export. YouTube URLs pass a strict host/ID allowlist and are handed to StemDeck's own URL validator/downloader; a separate direct yt-dlp adapter and synchronized simultaneous multi-lane live preview are not implemented. HTTPS setup and full public-service abuse/security hardening remain outstanding. Behind Nginx Proxy Manager, set `TRUSTED_PROXY_HOPS=2` only when the proxy overwrites/extends `X-Forwarded-For` as expected; local development defaults to trusting no forwarded hops. This is a development stack, not a public-ready service.
+The mixer offers individual stem preview, enable/solo/mute/volume controls, and aligned FFmpeg export. YouTube URLs pass a strict host/ID allowlist and are handed to StemDeck's own URL validator/downloader. To install the PWA on Android, open the portal through an HTTPS domain in Chrome and choose **Install app** from the portal or browser menu; plain HTTP access by LAN IP is not an installable secure origin. Behind Nginx Proxy Manager, set `TRUSTED_PROXY_HOPS=2` only when the proxy overwrites/extends `X-Forwarded-For` as expected; local development defaults to trusting no forwarded hops. This is a development stack, not a public-ready service.
 
 ## Tests
 

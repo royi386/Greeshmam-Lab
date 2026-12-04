@@ -60,6 +60,16 @@ def test_duration_limit_removes_upload(client, monkeypatch):
     assert list((settings.data_root / "uploads").iterdir()) == []
 
 
+def test_ten_minute_duration_limit_removes_upload(client, monkeypatch):
+    test_client, _, settings = client
+    monkeypatch.setattr("app.main.inspect_audio_file", lambda _: 601)
+    response = test_client.post("/api/jobs", files={"file": ("too-long.mp3", b"audio")})
+
+    assert response.status_code == 413
+    assert "10-minute" in response.json()["detail"]
+    assert list((settings.data_root / "uploads").iterdir()) == []
+
+
 def create_completed_job(settings):
     job_id = str(uuid.uuid4())
     token = "test-job-access-token"
@@ -167,6 +177,65 @@ def test_youtube_reference_url_queues_a_private_job_without_fetching(client):
     )
     assert detail.status_code == 200
     assert detail.json()["filename"] == "YouTube mGTo22ei9Ko"
+
+
+def test_queued_job_includes_position_and_start_estimate(client):
+    test_client, redis, _ = client
+    redis.lists["audio:active"].extend(["active-one", "active-two"])
+    session = get_session_factory()()
+    for job_id in ("active-one", "active-two"):
+        session.add(AudioJob(
+            id=job_id,
+            token_hash=token_digest("worker-token"),
+            filename="active.wav",
+            storage_path="",
+            size_bytes=0,
+            duration_seconds=10,
+            progress=0.25,
+            status="processing",
+            started_at=utc_now(),
+            created_at=utc_now(),
+            updated_at=utc_now(),
+        ))
+    session.commit()
+    session.close()
+
+    response = test_client.post(
+        "/api/jobs/youtube",
+        json={"url": "https://www.youtube.com/watch?v=mGTo22ei9Ko"},
+    )
+
+    assert response.status_code == 202
+    assert response.json()["queue_position"] == 1
+    assert response.json()["estimated_start_seconds"] > 0
+
+
+def test_job_status_includes_processing_progress(client):
+    test_client, _, settings = client
+    job_id = str(uuid.uuid4())
+    token = "progress-job-access-token"
+    session = get_session_factory()()
+    session.add(AudioJob(
+        id=job_id,
+        token_hash=token_digest(token),
+        filename="song.wav",
+        storage_path="",
+        size_bytes=10,
+        duration_seconds=30,
+        status="processing",
+        progress=0.42,
+        progress_stage="Separating drums",
+        started_at=utc_now(),
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    ))
+    session.commit()
+    session.close()
+
+    response = test_client.get(f"/api/jobs/{job_id}", headers={"X-Job-Token": token})
+    assert response.status_code == 200
+    assert response.json()["progress"] == 0.42
+    assert response.json()["progress_stage"] == "Separating drums"
 
 
 def test_youtube_endpoint_rejects_non_youtube_host(client):

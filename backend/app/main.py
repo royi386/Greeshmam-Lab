@@ -22,6 +22,7 @@ from starlette.background import BackgroundTask
 from app.audio import AudioValidationError, canonical_youtube_url, inspect_audio_file, validate_extension
 from app.config import get_settings
 from app.database import get_db, initialize_database
+from app.estimates import queue_timing
 from app.models import AudioJob, utc_now
 from app.queue import enqueue
 
@@ -90,18 +91,23 @@ def require_job(job_id: str, token: str, db: Session) -> AudioJob:
     return job
 
 
-def job_payload(job: AudioJob) -> dict:
-    return {
+def job_payload(job: AudioJob, db: Session | None = None, redis: Redis | None = None) -> dict:
+    payload = {
         "id": job.id,
         "filename": job.filename,
         "size_bytes": job.size_bytes,
         "duration_seconds": job.duration_seconds,
         "status": job.status,
+        "progress": job.progress or 0.0,
+        "progress_stage": job.progress_stage,
         "source_type": "youtube" if job.source_url else "upload",
         "stems": [f"/api/jobs/{job.id}/stems/{name}.wav" for name in ("vocals", "drums", "bass", "guitar", "piano", "other")] if job.status == "completed" else [],
         "error": job.error_message,
         "created_at": job.created_at.isoformat(),
     }
+    if db is not None and redis is not None:
+        payload.update(queue_timing(job, db, redis, get_settings()))
+    return payload
 
 
 @app.get("/api/health/live")
@@ -205,7 +211,7 @@ async def create_job(
         upload_path.unlink(missing_ok=True)
         raise HTTPException(status_code=429, detail="The processing queue is full. Please try again later.")
 
-    return {**job_payload(job), "access_token": raw_token}
+    return {**job_payload(job, db, redis), "access_token": raw_token}
 
 
 @app.post("/api/jobs/youtube", status_code=202)
@@ -248,7 +254,7 @@ def create_youtube_job(
         db.delete(job)
         db.commit()
         raise HTTPException(status_code=429, detail="The processing queue is full. Please try again later.")
-    return {**job_payload(job), "access_token": raw_token}
+    return {**job_payload(job, db, redis), "access_token": raw_token}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -256,9 +262,10 @@ def get_job(
     job_id: str,
     request: Request,
     db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
 ) -> dict:
     token = request.headers.get("x-job-token", "")
-    return job_payload(require_job(job_id, token, db))
+    return job_payload(require_job(job_id, token, db), db, redis)
 
 
 @app.get("/api/jobs/{job_id}/stems/{name}.wav")
@@ -362,6 +369,7 @@ async def job_events(
     job_id: str,
     request: Request,
     db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
 ) -> StreamingResponse:
     token = request.headers.get("x-job-token", "")
     require_job(job_id, token, db)
@@ -375,7 +383,7 @@ async def job_events(
             job = db.get(AudioJob, job_id)
             if job is None or not hmac.compare_digest(job.token_hash, token_digest(token)):
                 break
-            payload = job_payload(job)
+            payload = job_payload(job, db, redis)
             if payload != last_payload:
                 import json
 

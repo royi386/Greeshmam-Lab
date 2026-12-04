@@ -1,6 +1,7 @@
 import logging
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from redis import Redis
@@ -35,6 +36,110 @@ def cleanup_expired_jobs() -> None:
         session.close()
 
 
+def recover_interrupted_jobs(redis: Redis) -> None:
+    session = get_session_factory()()
+    try:
+        for stale_id in redis.lrange(ACTIVE_KEY, 0, -1):
+            stale_job = session.get(AudioJob, stale_id)
+            if stale_job is not None and stale_job.status == "processing":
+                stale_job.status = "queued"
+                stale_job.progress = 0.0
+                stale_job.progress_stage = None
+                stale_job.started_at = None
+                stale_job.updated_at = utc_now()
+                session.commit()
+                redis.rpush(WAITING_KEY, stale_id)
+            redis.lrem(ACTIVE_KEY, 0, stale_id)
+    finally:
+        session.close()
+
+
+def process_job(job_id: str, stemdeck_url: str, settings) -> None:
+    session = get_session_factory()()
+    job = None
+    try:
+        job = session.get(AudioJob, job_id)
+        if job is None or job.status != "queued":
+            return
+        job.status = "processing"
+        job.progress = 0.0
+        job.progress_stage = "Starting separation"
+        job.started_at = utc_now()
+        job.completed_at = None
+        job.updated_at = utc_now()
+        session.commit()
+        session.refresh(job)
+
+        try:
+            output_path = settings.data_root / "stems" / job_id
+
+            def report(progress: float, stage: str, state: dict | None = None) -> None:
+                job.progress = max(0.0, min(1.0, progress))
+                job.progress_stage = stage[:128]
+                if state:
+                    duration = state.get("duration")
+                    title = state.get("title")
+                    if isinstance(duration, (int, float)) and duration > 0:
+                        job.duration_seconds = float(duration)
+                    if isinstance(title, str) and title.strip():
+                        job.filename = title.strip()[:255]
+                job.updated_at = utc_now()
+                session.commit()
+
+            adapter = StemDeckAdapter(base_url=stemdeck_url)
+            if job.source_url:
+                job.stemdeck_job_id = adapter.separate_url(job.source_url, output_path, report)
+            else:
+                adapter.separate(Path(job.storage_path), output_path, report)
+            job.stems_path = str(output_path)
+            job.status = "completed"
+            job.progress = 1.0
+            job.progress_stage = "Complete"
+            job.error_message = None
+        except (StemDeckError, OSError) as error:
+            job.status = "failed"
+            job.error_message = str(error)
+            logger.warning("StemDeck failed job %s: %s", job_id, error)
+        except Exception:
+            session.rollback()
+            job = session.get(AudioJob, job_id)
+            if job is not None:
+                job.status = "failed"
+                job.error_message = "Audio processing failed unexpectedly."
+                logger.exception("Unexpected worker failure for job %s", job_id)
+        finally:
+            if job is not None:
+                if job.status in {"completed", "failed"}:
+                    job.completed_at = utc_now()
+                job.updated_at = utc_now()
+                session.commit()
+    except Exception:
+        session.rollback()
+        logger.exception("Worker could not update job %s", job_id)
+    finally:
+        session.close()
+
+
+def consume_jobs(worker_index: int, stemdeck_url: str) -> None:
+    settings = get_settings()
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    last_cleanup = 0.0
+    logger.info("Worker lane %s started; StemDeck endpoint is %s", worker_index + 1, stemdeck_url)
+
+    while True:
+        now = time.monotonic()
+        if worker_index == 0 and now - last_cleanup >= 3600:
+            cleanup_expired_jobs()
+            last_cleanup = now
+        job_id = redis.brpoplpush(WAITING_KEY, ACTIVE_KEY, timeout=5)
+        if not job_id:
+            continue
+        try:
+            process_job(job_id, stemdeck_url, settings)
+        finally:
+            redis.lrem(ACTIVE_KEY, 1, job_id)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
@@ -42,82 +147,17 @@ def main() -> None:
         (settings.data_root / folder).mkdir(parents=True, exist_ok=True)
     initialize_database()
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
-    session = get_session_factory()()
-    try:
-        for stale_id in redis.lrange(ACTIVE_KEY, 0, -1):
-            stale_job = session.get(AudioJob, stale_id)
-            if stale_job is not None and stale_job.status == "processing":
-                stale_job.status = "queued"
-                stale_job.updated_at = utc_now()
-                session.commit()
-                redis.rpush(WAITING_KEY, stale_id)
-            redis.lrem(ACTIVE_KEY, 0, stale_id)
-    finally:
-        session.close()
-    last_cleanup = 0.0
-    logger.info("Worker started; StemDeck endpoint is %s", settings.stemdeck_url)
+    recover_interrupted_jobs(redis)
 
-    while True:
-        now = time.monotonic()
-        if now - last_cleanup >= 3600:
-            cleanup_expired_jobs()
-            last_cleanup = now
-        job_id = redis.brpoplpush(WAITING_KEY, ACTIVE_KEY, timeout=5)
-        if not job_id:
-            continue
-        session = get_session_factory()()
-        try:
-            job = session.get(AudioJob, job_id)
-            if job is not None and job.status == "queued":
-                job.status = "processing"
-                job.updated_at = utc_now()
-                session.commit()
-                session.refresh(job)
-                try:
-                    output_path = settings.data_root / "stems" / job_id
-
-                    def report(progress: float, stage: str, state: dict | None = None) -> None:
-                        job.progress = max(0.0, min(1.0, progress))
-                        if state:
-                            duration = state.get("duration")
-                            title = state.get("title")
-                            if isinstance(duration, (int, float)) and duration > 0:
-                                job.duration_seconds = float(duration)
-                            if isinstance(title, str) and title.strip():
-                                job.filename = title.strip()[:255]
-                        job.updated_at = utc_now()
-                        session.commit()
-
-                    adapter = StemDeckAdapter()
-                    if job.source_url:
-                        job.stemdeck_job_id = adapter.separate_url(job.source_url, output_path, report)
-                    else:
-                        job.stemdeck_job_id = adapter.separate(Path(job.storage_path), output_path, report)
-                    job.stems_path = str(output_path)
-                    job.status = "completed"
-                    job.progress = 1.0
-                    job.error_message = None
-                except (StemDeckError, OSError) as error:
-                    job.status = "failed"
-                    job.error_message = str(error)
-                    logger.warning("StemDeck failed job %s: %s", job_id, error)
-                except Exception:
-                    session.rollback()
-                    job = session.get(AudioJob, job_id)
-                    if job is not None:
-                        job.status = "failed"
-                        job.error_message = "Audio processing failed unexpectedly."
-                        logger.exception("Unexpected worker failure for job %s", job_id)
-                finally:
-                    if job is not None:
-                        job.updated_at = utc_now()
-                        session.commit()
-        except Exception:
-            session.rollback()
-            logger.exception("Worker could not update job %s", job_id)
-        finally:
-            session.close()
-            redis.lrem(ACTIVE_KEY, 1, job_id)
+    endpoints = [url.strip() for url in settings.stemdeck_urls.split(",") if url.strip()]
+    if not endpoints:
+        raise RuntimeError("STEMDECK_URLS must contain at least one endpoint.")
+    worker_count = min(max(1, settings.max_active_jobs), len(endpoints))
+    logger.info("Worker starting %s processing lanes", worker_count)
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="audio-worker") as pool:
+        futures = [pool.submit(consume_jobs, index, endpoints[index]) for index in range(worker_count)]
+        for future in futures:
+            future.result()
 
 
 if __name__ == "__main__":
