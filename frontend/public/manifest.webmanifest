@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Stemroom Audio Workspace",
-  "short_name": "Stemroom",
-  "description": "Separate and mix audio stems in a focused workspace.",
+  "name": "Greeshmam Lab",
+  "short_name": "Greeshmam Lab",
+  "description": "Your audio tool. Separate a mix into the details as per your need.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

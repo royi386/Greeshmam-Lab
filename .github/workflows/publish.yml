@@ -57,7 +57,7 @@ jobs:
         id: backend-meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/royi386/auxmix
+          images: ghcr.io/royi386/greeshmam-lab
           tags: |
             type=raw,value=backend-latest,enable={{is_default_branch}}
             type=sha,prefix=backend-sha-
@@ -79,7 +79,7 @@ jobs:
         id: frontend-meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/royi386/auxmix
+          images: ghcr.io/royi386/greeshmam-lab
           tags: |
             type=raw,value=frontend-latest,enable={{is_default_branch}}
             type=sha,prefix=frontend-sha-

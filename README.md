@@ -1,4 +1,4 @@
-# Stemroom Audio Portal
+# Greeshmam Lab Audio Portal
 
 A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and Docker Compose. It includes YouTube-first intake, token-protected jobs, live progress and queue estimates, six-stem preview controls, FFmpeg mix export, and Android-installable PWA support.
 
@@ -7,8 +7,8 @@ A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and 
 1. On a PC with Docker Desktop, clone this repository and open its folder:
 
    ```powershell
-   git clone https://github.com/royi386/auxmix.git
-   cd auxmix
+   git clone https://github.com/royi386/Greeshmam-Lab.git
+   cd Greeshmam-Lab
    Copy-Item .env.example .env
    ```
 
@@ -16,9 +16,9 @@ A self-hosted audio workspace built with React, FastAPI, PostgreSQL, Redis, and 
 3. Start Docker Desktop and make sure its Linux engine is running. Run `docker compose up -d`; Compose pulls the published portal images from GHCR. For a local source build, run `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build`.
 4. Open `http://localhost:4444`. Manage the project, inspect containers, and view logs in Docker Desktop's Containers view.
 
-The `Test and publish Docker images` GitHub Actions workflow runs the backend tests and builds the frontend on each push to `main`, then publishes both images to `ghcr.io/royi386/auxmix`. It also runs validation for pull requests. The backend image is shared by the API and worker. The workflow publishes `backend-latest` and `frontend-latest` for `main`, plus commit-specific tags.
+The `Test and publish Docker images` GitHub Actions workflow runs the backend tests and builds the frontend on each push to `main`, then publishes both images to `ghcr.io/royi386/greeshmam-lab`. It also runs validation for pull requests. The backend image is shared by the API and worker. The workflow publishes `backend-latest` and `frontend-latest` for `main`, plus commit-specific tags.
 
-The published `auxmix` container package is public. Its images support anonymous GHCR pulls, so another PC does not need a GitHub login.
+The published `greeshmam-lab` container package is public. Its images support anonymous GHCR pulls, so another PC does not need a GitHub login.
 
 The API, PostgreSQL, Redis, and StemDeck have no published host ports. Only the frontend is exposed on port 4444. Uploaded files and copied stems are stored in the `audio_data` volume and automatically removed after 24 hours by the worker. Database, StemDeck job data, and the shared model cache use persistent volumes.
 

@@ -2,7 +2,7 @@ name: audio-portal
 
 services:
   frontend:
-    image: ghcr.io/royi386/auxmix:frontend-latest
+    image: ghcr.io/royi386/greeshmam-lab:frontend-latest
     pull_policy: always
     ports:
       - "4444:80"
@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
 
   backend:
-    image: ghcr.io/royi386/auxmix:backend-latest
+    image: ghcr.io/royi386/greeshmam-lab:backend-latest
     pull_policy: always
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ghcr.io/royi386/auxmix:backend-latest
+    image: ghcr.io/royi386/greeshmam-lab:backend-latest
     pull_policy: always
     command: ["python", "-m", "app.worker"]
     environment:

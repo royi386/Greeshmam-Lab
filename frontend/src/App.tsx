@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, Radio, Smartphone, Upload, Volume2, X } from 'lucide-react';
+import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, Smartphone, Upload, Volume2, X } from 'lucide-react';
 
 type Job = {
   id: string;
@@ -217,9 +217,9 @@ export default function App() {
   return (
     <main className="workspace">
       <header className="topbar">
-        <a className="brand" href="#home" aria-label="Stemroom home">
+        <a className="brand" href="#home" aria-label="Greeshmam Lab home">
           <span className="brand-mark"><AudioLines size={18} strokeWidth={2.2} /></span>
-          <span>stemroom<span className="brand-period">.</span></span>
+          <span>Greeshmam Lab</span>
         </a>
         <div className="topbar-right">
           {installPrompt && <button className="install-button" type="button" onClick={() => void installApp()}><Smartphone size={14} /> Install app</button>}
@@ -229,8 +229,8 @@ export default function App() {
 
       <section className="intro" id="home">
         <div className="eyebrow"><span className="eyebrow-line" /> AUDIO WORKSPACE <span className="eyebrow-index">01 / INTAKE</span></div>
-        <h1>Make room<br /><span>for every</span> part.</h1>
-        <p className="intro-copy">Separate a mix into the details that make it yours.</p>
+        <h1>Your audio<br /><span>tool.</span></h1>
+        <p className="intro-copy">Separate a mix into the details as per your need.</p>
       </section>
 
       <section className="intake-section" aria-labelledby="intake-title">
@@ -335,7 +335,7 @@ export default function App() {
       <footer className="footer">
         <span><Headphones size={14} /> TOKEN-GATED JOBS</span>
         <span>FILES AUTO-REMOVE AFTER 24 HOURS</span>
-        <span className="footer-version"><Radio size={13} /> STUDIO 01</span>
+        <span className="footer-version">By Roy Varghese</span>
       </footer>
     </main>
   );
