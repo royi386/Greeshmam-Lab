@@ -222,7 +222,7 @@ export default function App() {
               {isUploading ? <LoaderCircle className="spin" size={15} /> : <AudioLines size={15} />}
               {isUploading ? 'Queueing…' : 'Separate'}
             </button>
-            <p className="youtube-note">Only submit audio you are authorized to process.</p>
+            <p className="youtube-note">Videos up to 10 minutes · only submit audio you are authorized to process.</p>
           </form>
         )}
         {error && <div className="feedback error" role="alert"><X size={16} />{error}</div>}
