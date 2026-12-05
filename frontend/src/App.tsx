@@ -356,6 +356,7 @@ function TrackMixer({ job }: { job: Job }) {
   const [muted, setMuted] = useState<Record<string, boolean>>({});
   const [solo, setSolo] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
+  const [originalPlaying, setOriginalPlaying] = useState(false);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [format, setFormat] = useState('mp3');
   const [fineTuning, setFineTuning] = useState(false);
@@ -390,8 +391,9 @@ function TrackMixer({ job }: { job: Job }) {
   previewSignatureRef.current = previewSignature;
   previewOriginalRef.current = previewOriginal;
   const isCurrentMixPreview = Boolean(mixPreviewUrl && mixPreviewSignature === previewSignature);
-  const previewAudioUrl = !previewOriginal && originalRanges.length > 0 && isCurrentMixPreview
-    ? mixPreviewUrl
+  const needsEditedPreview = fineTuning && !previewOriginal && originalRanges.length > 0;
+  const previewAudioUrl = needsEditedPreview
+    ? (isCurrentMixPreview ? mixPreviewUrl : undefined)
     : originalAudioUrl;
 
   useEffect(() => () => {
@@ -481,7 +483,12 @@ function TrackMixer({ job }: { job: Job }) {
   }
 
   async function prepareMixedPreview(audio: HTMLAudioElement) {
-    if (previewOriginal || originalRanges.length === 0 || isCurrentMixPreview || renderingPreview ||
+    if (isCurrentMixPreview && mixPreviewUrl) {
+      try { await audio.play(); }
+      catch (reason) { setError(reason instanceof Error ? reason.message : 'Rendered mix preview could not be played.'); }
+      return;
+    }
+    if (previewOriginal || originalRanges.length === 0 || renderingPreview ||
       (mixPreviewSignatureRef.current === previewSignature && mixPreviewUrlRef.current)) return;
     if (previewStems.length === 0) {
       audio.pause();
@@ -574,7 +581,7 @@ function TrackMixer({ job }: { job: Job }) {
         {STEMS.map((stem, index) => (
           <div className={`mixer-track${enabled[stem] ? '' : ' is-disabled'}`} key={stem}>
             <label className="track-enable" aria-label={`Enable ${stem}`}>
-              <input type="checkbox" checked={enabled[stem]} onChange={(event) => {
+              <input type="checkbox" checked={enabled[stem]} disabled={renderingPreview} onChange={(event) => {
                 setEnabled((current) => ({ ...current, [stem]: event.target.checked }));
                 if (!event.target.checked && playing === stem) {
                   audioRef.current?.pause();
@@ -584,12 +591,12 @@ function TrackMixer({ job }: { job: Job }) {
             </label>
             <span className={`track-number track-number-${index}`}>{String(index + 1).padStart(2, '0')}</span>
             <div className="mixer-track-name"><h3>{stem}</h3><span>{muted[stem] ? 'MUTED' : solo === stem ? 'SOLO' : 'READY'}</span></div>
-            <button className="icon-button preview-button" type="button" title={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} aria-label={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} disabled={!enabled[stem] || previewing === stem} onClick={() => void preview(stem)}>
+            <button className="icon-button preview-button" type="button" title={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} aria-label={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} disabled={renderingPreview || !enabled[stem] || previewing === stem} onClick={() => void preview(stem)}>
               {previewing === stem ? <LoaderCircle className="spin" size={16} /> : playing === stem ? <Pause size={16} /> : <Play size={16} />}
             </button>
-            <label className="gain-control"><Volume2 size={15} /><input type="range" min="0" max="150" value={gains[stem]} aria-label={`${stem} volume ${gains[stem]} percent`} onChange={(event) => changeGain(stem, Number(event.target.value))} /><span>{gains[stem]}%</span></label>
-            <button className={`text-toggle${solo === stem ? ' is-active' : ''}`} type="button" aria-pressed={solo === stem} onClick={() => setSolo((current) => current === stem ? null : stem)}>SOLO</button>
-            <button className={`text-toggle${muted[stem] ? ' is-active' : ''}`} type="button" aria-pressed={Boolean(muted[stem])} onClick={() => {
+            <label className="gain-control"><Volume2 size={15} /><input type="range" min="0" max="150" value={gains[stem]} disabled={renderingPreview} aria-label={`${stem} volume ${gains[stem]} percent`} onChange={(event) => changeGain(stem, Number(event.target.value))} /><span>{gains[stem]}%</span></label>
+            <button className={`text-toggle${solo === stem ? ' is-active' : ''}`} type="button" disabled={renderingPreview} aria-pressed={solo === stem} onClick={() => setSolo((current) => current === stem ? null : stem)}>SOLO</button>
+            <button className={`text-toggle${muted[stem] ? ' is-active' : ''}`} type="button" disabled={renderingPreview} aria-pressed={Boolean(muted[stem])} onClick={() => {
               const nextMuted = !muted[stem];
               setMuted((current) => ({ ...current, [stem]: nextMuted }));
               if (playing === stem && audioRef.current) audioRef.current.muted = nextMuted;
@@ -600,11 +607,11 @@ function TrackMixer({ job }: { job: Job }) {
       <div className="export-row">
         <p>Selected tracks retain their original timing.</p>
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
-        <button className="export-button" type="button" disabled={exporting} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
+        <button className="export-button" type="button" disabled={exporting || renderingPreview} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
       <div className="fine-tune-toggle">
         <label>
-          <input type="checkbox" checked={fineTuning} onChange={(event) => {
+          <input type="checkbox" checked={fineTuning} disabled={renderingPreview} onChange={(event) => {
             setOriginalAudioUrl(null);
             setPlayhead(0);
             if (!event.target.checked && mixPreviewUrlRef.current) {
@@ -623,16 +630,18 @@ function TrackMixer({ job }: { job: Job }) {
       {fineTuning && <div className="fine-tune-panel">
         <p>Press play to preview the edited mix: selected ranges use the original audio, and the rest follows the stem controls.</p>
         <label className="original-preview-toggle">
-          <input type="checkbox" checked={previewOriginal} onChange={(event) => setPreviewOriginal(event.target.checked)} />
+          <input type="checkbox" checked={previewOriginal} disabled={renderingPreview} onChange={(event) => setPreviewOriginal(event.target.checked)} />
           Listen to unedited original while finding another section
         </label>
         {originalAudioUrl && <div className="original-audio-preview">
           <audio
             ref={originalAudioRef}
             src={previewAudioUrl ?? undefined}
-            controls
+            controls={!needsEditedPreview}
             preload="metadata"
-            onPlay={(event) => void prepareMixedPreview(event.currentTarget)}
+            onPlay={() => setOriginalPlaying(true)}
+            onPause={() => setOriginalPlaying(false)}
+            onEnded={() => setOriginalPlaying(false)}
             onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
             onLoadedMetadata={(event) => {
               const audio = event.currentTarget;
@@ -643,6 +652,12 @@ function TrackMixer({ job }: { job: Job }) {
               setPlayhead(audio.currentTime);
             }}
           />
+          {needsEditedPreview && <button className="export-button" type="button" aria-label={originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
+            const audio = originalAudioRef.current;
+            if (!audio) return;
+            if (originalPlaying) audio.pause();
+            else void prepareMixedPreview(audio);
+          }}>{renderingPreview ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Preparing edited preview…' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'}</button>}
           <div className="audio-timeline">
             <span>{formatAudioTime(playhead)}</span>
             <input
@@ -661,24 +676,24 @@ function TrackMixer({ job }: { job: Job }) {
             <span>{formatAudioTime(songDuration)}</span>
           </div>
         </div>}
-        {renderingPreview && <p>Rendering edited-mix preview…</p>}
+        {renderingPreview && <p role="status">Preparing edited preview on the server… Please wait before changing the mix.</p>}
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
         {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}
         {originalRanges.map((range, index) => <div className="fine-tune-range" key={index}>
-          <label>START <input type="number" min="0" max={songDuration} step="0.1" value={range.start} onChange={(event) => {
+          <label>START <input type="number" min="0" max={songDuration} step="0.1" value={range.start} disabled={renderingPreview} onChange={(event) => {
             const value = clampTime(Number(event.target.value));
             setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: value } : item));
           }} /></label>
-          <button className="mark-time-button" type="button" disabled={!originalAudioUrl} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set start here</button>
-          <label>END <input type="number" min="0" max={songDuration} step="0.1" value={range.end} onChange={(event) => {
+          <button className="mark-time-button" type="button" disabled={!originalAudioUrl || renderingPreview} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set start here</button>
+          <label>END <input type="number" min="0" max={songDuration} step="0.1" value={range.end} disabled={renderingPreview} onChange={(event) => {
             const value = clampTime(Number(event.target.value));
             setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: value } : item));
           }} /></label>
-          <button className="mark-time-button" type="button" disabled={!originalAudioUrl} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set end here</button>
-          <button className="text-toggle" type="button" aria-label={`Remove section ${index + 1}`} onClick={() => setOriginalRanges((current) => current.filter((_, row) => row !== index))}>REMOVE</button>
+          <button className="mark-time-button" type="button" disabled={!originalAudioUrl || renderingPreview} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set end here</button>
+          <button className="text-toggle" type="button" disabled={renderingPreview} aria-label={`Remove section ${index + 1}`} onClick={() => setOriginalRanges((current) => current.filter((_, row) => row !== index))}>REMOVE</button>
         </div>)}
-        <button className="add-range-button" type="button" disabled={originalRanges.length >= 20 || (originalRanges.at(-1)?.end ?? 0) >= songDuration} onClick={() => setOriginalRanges((current) => {
+        <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 20 || (originalRanges.at(-1)?.end ?? 0) >= songDuration} onClick={() => setOriginalRanges((current) => {
           const start = current.at(-1)?.end ?? 0;
           return [...current, { start, end: Math.min(start + 10, songDuration) }];
         })}><Plus size={14} /> Add section</button>
