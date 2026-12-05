@@ -357,6 +357,8 @@ function TrackMixer({ job }: { job: Job }) {
   const [solo, setSolo] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const [mixPlaying, setMixPlaying] = useState(false);
+  const [mixPlayhead, setMixPlayhead] = useState(0);
+  const [mixDuration, setMixDuration] = useState(0);
   const [originalPlaying, setOriginalPlaying] = useState(false);
   const [startCueEnabled, setStartCueEnabled] = useState(false);
   const [startCueAvailable, setStartCueAvailable] = useState(false);
@@ -660,7 +662,20 @@ function TrackMixer({ job }: { job: Job }) {
 
   return (
     <section className="mixer-section" aria-labelledby={titleId}>
-      <audio ref={mixAudioRef} preload="none" hidden onPlay={() => setMixPlaying(true)} onPause={() => setMixPlaying(false)} onEnded={() => setMixPlaying(false)} />
+      <audio
+        ref={mixAudioRef}
+        preload="none"
+        hidden
+        onPlay={() => setMixPlaying(true)}
+        onPause={() => setMixPlaying(false)}
+        onEnded={() => setMixPlaying(false)}
+        onLoadedMetadata={(event) => {
+          const duration = event.currentTarget.duration;
+          if (Number.isFinite(duration)) setMixDuration(duration);
+          setMixPlayhead(event.currentTarget.currentTime);
+        }}
+        onTimeUpdate={(event) => setMixPlayhead(event.currentTarget.currentTime)}
+      />
       <div className="section-heading">
         <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
         <span className="formats">PREVIEW · BALANCE · EXPORT</span>
@@ -713,6 +728,23 @@ function TrackMixer({ job }: { job: Job }) {
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
         <button className="export-button" type="button" disabled={exporting || renderingPreview} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
+      {isCurrentMixPreview && mixDuration > 0 && <div className="mix-playback-progress">
+        <span>{formatAudioTime(mixPlayhead)}</span>
+        <input
+          type="range"
+          min="0"
+          max={mixDuration}
+          step="0.1"
+          value={Math.min(mixPlayhead, mixDuration)}
+          aria-label="Mix preview playback position"
+          onChange={(event) => {
+            const time = Number(event.target.value);
+            if (mixAudioRef.current) mixAudioRef.current.currentTime = time;
+            setMixPlayhead(time);
+          }}
+        />
+        <span>{formatAudioTime(mixDuration)}</span>
+      </div>}
       <div className="fine-tune-toggle">
         <label>
           <input type="checkbox" checked={fineTuning} disabled={renderingPreview} onChange={(event) => {

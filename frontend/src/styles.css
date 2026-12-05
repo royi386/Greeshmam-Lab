@@ -131,6 +131,8 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .start-cue-help { color: #78877c; }
 .export-row { display: flex; align-items: center; gap: 13px; padding-top: 16px; }
 .export-row > p { flex: 1; margin: 0; color: #829087; font-size: 11px; }
+.mix-playback-progress { display: grid; grid-template-columns: 43px minmax(0, 1fr) 43px; align-items: center; gap: 9px; margin-top: 10px; color: #9eab9f; font: 10px var(--mono); }
+.mix-playback-progress input { width: 100%; accent-color: var(--green); cursor: pointer; }
 .format-select { display: flex; align-items: center; gap: 8px; color: #7f8e83; font: 9px var(--mono); }
 .format-select select { height: 34px; padding: 0 25px 0 9px; color: #e8eee8; border: 1px solid #3c493f; border-radius: 3px; background: #1a211c; font: 11px var(--mono); }
 .export-button { height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 13px; color: #182014; border: 1px solid var(--green); border-radius: 3px; background: var(--green); font-size: 11px; font-weight: 700; cursor: pointer; }
