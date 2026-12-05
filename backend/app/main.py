@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import math
 import mimetypes
 import re
 import secrets
@@ -88,6 +89,8 @@ class MixRequest(BaseModel):
     gains: list[float] = Field(min_length=1, max_length=6)
     format: str = "mp3"
     original_ranges: list[OriginalRange] = Field(default_factory=list, max_length=20)
+    start_cue: bool = False
+    start_cue_offset: float = Field(default=0, ge=-30, le=600)
 
 
 class YoutubeJobRequest(BaseModel):
@@ -407,6 +410,26 @@ async def mix_job(
             raise HTTPException(status_code=404, detail="A requested stem is unavailable.")
         inputs.append(path)
 
+    cue_path = Path(__file__).resolve().parent.parent / "start.mp3"
+    cue_duration = 0.0
+    if body.start_cue:
+        if not cue_path.is_file():
+            raise HTTPException(status_code=503, detail="The start cue is unavailable for export.")
+        try:
+            probe = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(cue_path),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            probe_out, _ = await asyncio.wait_for(probe.communicate(), timeout=15)
+            cue_duration = float(probe_out.decode().strip())
+        except (OSError, TimeoutError, ValueError) as error:
+            raise HTTPException(status_code=503, detail="The start cue could not be prepared for export.") from error
+        if probe.returncode != 0 or not math.isfinite(cue_duration) or cue_duration <= 0:
+            raise HTTPException(status_code=503, detail="The start cue could not be prepared for export.")
+        if body.start_cue_offset < -cue_duration:
+            raise HTTPException(status_code=422, detail="Start cue offset cannot exceed the cue duration.")
+
     output = get_settings().data_root / "exports" / job_id / f"mix-{uuid.uuid4().hex}.{body.format}"
     output.parent.mkdir(parents=True, exist_ok=True)
     stem_filters = ";".join(
@@ -458,7 +481,16 @@ async def mix_job(
         filters += ";[stems][original]amix=inputs=2:duration=longest:normalize=0[mix]"
     else:
         filters += ";[stem_mix]anull[mix]"
-    command.extend(["-filter_complex", filters, "-map", "[mix]"])
+    if body.start_cue:
+        command.extend(["-i", str(cue_path)])
+        cue_index = len(inputs) + (1 if original_path else 0)
+        mix_start = max(0.0, cue_duration + body.start_cue_offset)
+        filters += f";[mix]adelay={round(mix_start * 1000)}:all=1[delayed_mix]"
+        filters += f";[{cue_index}:a][delayed_mix]amix=inputs=2:duration=longest:normalize=0[export_mix]"
+        export_map = "[export_mix]"
+    else:
+        export_map = "[mix]"
+    command.extend(["-filter_complex", filters, "-map", export_map])
     if body.format == "wav":
         command.extend(["-c:a", "pcm_s16le"])
     elif body.format == "mp3":

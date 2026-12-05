@@ -639,7 +639,7 @@ function TrackMixer({ job }: { job: Job }) {
       const response = await fetch(`/api/jobs/${job.id}/mix`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
-        body: JSON.stringify({ stems: selected, gains: selected.map((stem) => gains[stem] / 100), format, original_ranges: fineTuning ? originalRanges : [] }),
+        body: JSON.stringify({ stems: selected, gains: selected.map((stem) => gains[stem] / 100), format, original_ranges: fineTuning ? originalRanges : [], start_cue: startCueEnabled, start_cue_offset: startCueOffset }),
       });
       if (!response.ok) {
         const detail = await response.json();

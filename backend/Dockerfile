@@ -12,6 +12,7 @@ COPY requirements.txt ./
 COPY requirements-dev.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY start.mp3 ./start.mp3
 
 RUN useradd --create-home --uid 10001 portal \
     && mkdir -p /data/uploads /data/extracted /data/stems /data/exports \
