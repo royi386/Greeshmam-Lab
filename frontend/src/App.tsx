@@ -73,6 +73,18 @@ export default function App() {
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [error, setError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [conversionCount, setConversionCount] = useState<number | null>(null);
+
+  async function refreshConversionCount() {
+    try {
+      const response = await fetch('/api/stats/conversions');
+      if (!response.ok) return;
+      const result = await response.json();
+      if (Number.isInteger(result.conversions) && result.conversions >= 0) setConversionCount(result.conversions);
+    } catch {
+      // Keep the counter placeholder if the stats endpoint is temporarily unavailable.
+    }
+  }
 
   function saveJobs(nextJobs: Job[]) {
     jobsRef.current = nextJobs;
@@ -114,6 +126,8 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => { void refreshConversionCount(); }, []);
+
   async function installApp() {
     if (!installPrompt) return;
     await installPrompt.prompt();
@@ -152,6 +166,7 @@ export default function App() {
               if (!data) continue;
               const status = JSON.parse(data.slice(6));
               updateJob(activeJob.id, status);
+              if (status.status === 'completed') void refreshConversionCount();
               if (['failed', 'completed', 'cancelled'].includes(status.status)) return;
             }
           }
@@ -341,6 +356,7 @@ export default function App() {
       <footer className="footer">
         <span><Headphones size={14} /> TOKEN-GATED JOBS</span>
         <span>FILES AUTO-REMOVE AFTER 24 HOURS</span>
+        <span className="conversion-count" aria-live="polite">CONVERSIONS · {conversionCount === null ? '—' : conversionCount.toLocaleString()}</span>
         <span className="footer-version">By Roy Varghese</span>
       </footer>
     </main>

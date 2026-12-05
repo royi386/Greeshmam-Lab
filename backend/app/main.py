@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from redis import Redis
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, union
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -27,7 +27,7 @@ from app.audio import AudioValidationError, canonical_youtube_url, inspect_audio
 from app.config import get_settings
 from app.database import get_db, initialize_database
 from app.estimates import queue_timing
-from app.models import AudioJob, utc_now
+from app.models import AudioJob, ConversionRecord, utc_now
 from app.queue import enqueue
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
@@ -168,6 +168,16 @@ def ready(db: Session = Depends(get_db), redis: Redis = Depends(get_redis)) -> d
         logger.warning("Readiness check failed: %s", error)
         raise HTTPException(status_code=503, detail="A required service is unavailable.") from error
     return {"status": "ready"}
+
+
+@app.get("/api/stats/conversions")
+async def conversion_stats(db: Session = Depends(get_db)) -> dict[str, int]:
+    conversion_ids = union(
+        select(ConversionRecord.job_id),
+        select(AudioJob.id).where(AudioJob.status == "completed"),
+    ).subquery()
+    count = db.scalar(select(func.count()).select_from(conversion_ids)) or 0
+    return {"conversions": count}
 
 
 @app.post("/api/jobs", status_code=202)

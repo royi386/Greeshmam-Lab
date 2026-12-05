@@ -9,7 +9,22 @@ import wave
 
 from app.database import get_session_factory
 from app.main import get_client_ip, token_digest
-from app.models import AudioJob, utc_now
+from app.models import AudioJob, ConversionRecord, utc_now
+
+
+def test_conversion_counter_counts_completed_jobs_and_persists_after_job_cleanup(client):
+    test_client, _, settings = client
+    job_id, _ = create_completed_job(settings)
+    session = get_session_factory()()
+    session.add(ConversionRecord(job_id=job_id, completed_at=utc_now()))
+    session.add(ConversionRecord(job_id=str(uuid.uuid4()), completed_at=utc_now()))
+    session.commit()
+    session.close()
+
+    response = test_client.get("/api/stats/conversions")
+
+    assert response.status_code == 200
+    assert response.json() == {"conversions": 2}
 
 
 def test_upload_creates_token_gated_job(client, monkeypatch):

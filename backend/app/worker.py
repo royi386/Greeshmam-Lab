@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.database import get_session_factory, initialize_database
-from app.models import AudioJob, utc_now
+from app.models import AudioJob, ConversionRecord, utc_now
 from app.queue import ACTIVE_KEY, WAITING_KEY
 from app.stemdeck import StemDeckAdapter, StemDeckError
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
@@ -118,6 +118,8 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
             if job is not None:
                 if job.status in {"completed", "failed"}:
                     job.completed_at = utc_now()
+                if job.status == "completed" and session.get(ConversionRecord, job.id) is None:
+                    session.add(ConversionRecord(job_id=job.id, completed_at=job.completed_at))
                 job.updated_at = utc_now()
                 session.commit()
     except Exception:
