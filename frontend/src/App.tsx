@@ -837,7 +837,7 @@ function TrackMixer({ job }: { job: Job }) {
         </div>)}
         <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 20 || (originalRanges.at(-1)?.end ?? 0) >= songDuration} onClick={() => setOriginalRanges((current) => {
           const start = current.at(-1)?.end ?? 0;
-          return [...current, { start, end: Math.min(start + 10, songDuration) }];
+          return [...current, { start, end: Math.min(start + 60, songDuration) }];
         })}><Plus size={14} /> Add section</button>
       </div>}
       {error && <div className="feedback error" role="alert"><X size={16} />{error}</div>}
