@@ -126,7 +126,9 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .start-cue-adjust button { width: 28px; height: 28px; color: var(--green); border: 1px solid #46583e; border-radius: 3px; background: #202a1e; font-size: 16px; cursor: pointer; }
 .start-cue-adjust button:disabled { opacity: .45; cursor: not-allowed; }
 .start-cue-adjust small { color: #78877c; }
-.start-cue-unavailable { flex-basis: 100%; color: #c5a77a; }
+.start-cue-unavailable, .start-cue-help { flex-basis: 100%; }
+.start-cue-unavailable { color: #c5a77a; }
+.start-cue-help { color: #78877c; }
 .export-row { display: flex; align-items: center; gap: 13px; padding-top: 16px; }
 .export-row > p { flex: 1; margin: 0; color: #829087; font-size: 11px; }
 .format-select { display: flex; align-items: center; gap: 8px; color: #7f8e83; font: 9px var(--mono); }

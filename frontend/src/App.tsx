@@ -359,7 +359,8 @@ function TrackMixer({ job }: { job: Job }) {
   const [originalPlaying, setOriginalPlaying] = useState(false);
   const [startCueEnabled, setStartCueEnabled] = useState(false);
   const [startCueAvailable, setStartCueAvailable] = useState(false);
-  const [startCueGap, setStartCueGap] = useState(0.1);
+  const [startCueDuration, setStartCueDuration] = useState(0);
+  const [startCueOffset, setStartCueOffset] = useState(0);
   const [cueStarting, setCueStarting] = useState(false);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [format, setFormat] = useState('mp3');
@@ -406,6 +407,8 @@ function TrackMixer({ job }: { job: Job }) {
   useEffect(() => {
     const cue = new Audio('/start.mp3');
     cue.preload = 'auto';
+    cue.addEventListener('loadedmetadata', () => setStartCueDuration(cue.duration));
+    cue.load();
     startCueAudioRef.current = cue;
     void fetch('/start.mp3', { method: 'HEAD' })
       .then((response) => setStartCueAvailable(response.ok && (response.headers.get('content-type') ?? '').startsWith('audio/')))
@@ -444,18 +447,24 @@ function TrackMixer({ job }: { job: Job }) {
     try {
       cue.pause();
       cue.currentTime = 0;
-      const cueEnded = new Promise<void>((resolve, reject) => {
-        cue.addEventListener('ended', () => resolve(), { once: true });
-        cue.addEventListener('error', () => reject(new Error('Could not play start.mp3.')), { once: true });
-      });
       try {
-        await cue.play();
-        await cueEnded;
+        if (startCueOffset >= 0) {
+          const cueEnded = new Promise<void>((resolve, reject) => {
+            cue.addEventListener('ended', () => resolve(), { once: true });
+            cue.addEventListener('error', () => reject(new Error('Could not play start.mp3.')), { once: true });
+          });
+          await cue.play();
+          await cueEnded;
+          if (startCueOffset > 0) await new Promise((resolve) => window.setTimeout(resolve, startCueOffset * 1000));
+        } else {
+          await cue.play();
+          const untilTrackStarts = Math.max(0, cue.duration + startCueOffset);
+          if (untilTrackStarts > 0) await new Promise((resolve) => window.setTimeout(resolve, untilTrackStarts * 1000));
+        }
       } catch {
         throw new Error('Could not play start.mp3. Add the cue file at frontend/public/start.mp3.');
       }
       if (playbackRequestRef.current !== request) return;
-      if (startCueGap > 0) await new Promise((resolve) => window.setTimeout(resolve, startCueGap * 1000));
       if (playbackRequestRef.current === request) {
         cuePlaybackBypassRef.current = true;
         try { await audio.play(); }
@@ -669,12 +678,13 @@ function TrackMixer({ job }: { job: Job }) {
       </div>
       <div className="start-cue-controls">
         <label><input type="checkbox" checked={startCueEnabled} disabled={renderingPreview || !startCueAvailable} onChange={(event) => setStartCueEnabled(event.target.checked)} /> Play start cue before previews</label>
-        <div className="start-cue-adjust" aria-label="Adjust the pause between the start cue and track">
-          <button type="button" aria-label="Move start cue closer to the track" disabled={!startCueEnabled || startCueGap <= 0.1} onClick={() => setStartCueGap((gap) => Math.max(0.1, Math.round((gap - 0.1) * 10) / 10))}>−</button>
-          <span>{startCueGap.toFixed(1)}s gap</span>
-          <button type="button" aria-label="Move start cue farther from the track" disabled={!startCueEnabled} onClick={() => setStartCueGap((gap) => Math.round((gap + 0.1) * 10) / 10)}>+</button>
+        <div className="start-cue-adjust" aria-label="Adjust start cue offset from cue end">
+          <button type="button" aria-label="Decrease cue offset by 0.1 seconds" disabled={!startCueEnabled || startCueOffset <= -startCueDuration} onClick={() => setStartCueOffset((offset) => Math.max(-startCueDuration, Math.round((offset - 0.1) * 10) / 10))}>−</button>
+          <span>{startCueOffset > 0 ? '+' : ''}{startCueOffset.toFixed(1)}s</span>
+          <button type="button" aria-label="Increase cue offset by 0.1 seconds" disabled={!startCueEnabled} onClick={() => setStartCueOffset((offset) => Math.round((offset + 0.1) * 10) / 10)}>+</button>
           <small>0.1-second steps</small>
         </div>
+        <small className="start-cue-help">Negative values start the track before the cue finishes.</small>
         {!startCueAvailable && <small className="start-cue-unavailable">Add start.mp3 to frontend/public/ to enable this cue.</small>}
       </div>
       <div className="export-row">
