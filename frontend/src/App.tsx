@@ -356,6 +356,7 @@ function TrackMixer({ job }: { job: Job }) {
   const [muted, setMuted] = useState<Record<string, boolean>>({});
   const [solo, setSolo] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
+  const [mixPlaying, setMixPlaying] = useState(false);
   const [originalPlaying, setOriginalPlaying] = useState(false);
   const [startCueEnabled, setStartCueEnabled] = useState(false);
   const [startCueAvailable, setStartCueAvailable] = useState(false);
@@ -377,6 +378,7 @@ function TrackMixer({ job }: { job: Job }) {
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mixAudioRef = useRef<HTMLAudioElement | null>(null);
   const originalAudioRef = useRef<HTMLAudioElement | null>(null);
   const startCueAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRequestRef = useRef(0);
@@ -422,6 +424,7 @@ function TrackMixer({ job }: { job: Job }) {
 
   useEffect(() => () => {
     audioRef.current?.pause();
+    mixAudioRef.current?.pause();
     originalAudioRef.current?.pause();
     void audioContextRef.current?.close();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
@@ -478,6 +481,7 @@ function TrackMixer({ job }: { job: Job }) {
   useEffect(() => {
     if (mixPreviewUrl && mixPreviewSignature !== previewSignature) {
       originalAudioRef.current?.pause();
+      mixAudioRef.current?.pause();
     }
   }, [mixPreviewUrl, mixPreviewSignature, previewSignature]);
 
@@ -556,19 +560,30 @@ function TrackMixer({ job }: { job: Job }) {
 
   async function prepareMixedPreview(audio: HTMLAudioElement) {
     if (isCurrentMixPreview && mixPreviewUrl) {
-      try { await playWithStartCue(audio); }
+      try {
+        if (audio.src !== mixPreviewUrl) {
+          await new Promise<void>((resolve, reject) => {
+            const ready = () => resolve();
+            const failed = () => reject(new Error('Rendered mix preview could not be played.'));
+            audio.addEventListener('loadedmetadata', ready, { once: true });
+            audio.addEventListener('error', failed, { once: true });
+            audio.src = mixPreviewUrl;
+            audio.load();
+          });
+        }
+        await playWithStartCue(audio);
+      }
       catch (reason) { setError(reason instanceof Error ? reason.message : 'Rendered mix preview could not be played.'); }
       return;
     }
-    if (previewOriginal || originalRanges.length === 0 || renderingPreview ||
-      (mixPreviewSignatureRef.current === previewSignature && mixPreviewUrlRef.current)) return;
+    if (previewOriginal || renderingPreview) return;
     if (previewStems.length === 0) {
       audio.pause();
       setError('Enable at least one track to preview the edited mix.');
       return;
     }
 
-    const seekTo = audio.currentTime;
+    const seekTo = needsEditedPreview ? audio.currentTime : 0;
     audio.pause();
     setRenderingPreview(true);
     setError('');
@@ -645,6 +660,7 @@ function TrackMixer({ job }: { job: Job }) {
 
   return (
     <section className="mixer-section" aria-labelledby={titleId}>
+      <audio ref={mixAudioRef} preload="none" hidden onPlay={() => setMixPlaying(true)} onPause={() => setMixPlaying(false)} onEnded={() => setMixPlaying(false)} />
       <div className="section-heading">
         <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
         <span className="formats">PREVIEW · BALANCE · EXPORT</span>
@@ -689,6 +705,11 @@ function TrackMixer({ job }: { job: Job }) {
       </div>
       <div className="export-row">
         <p>Selected tracks retain their original timing.</p>
+        <button className="export-button" type="button" aria-pressed={mixPlaying} disabled={renderingPreview || exporting || previewStems.length === 0} onClick={() => {
+          if (cueStarting) { cancelStartCue(); return; }
+          if (mixPlaying) mixAudioRef.current?.pause();
+          else if (mixAudioRef.current) void prepareMixedPreview(mixAudioRef.current);
+        }}>{renderingPreview ? <LoaderCircle className="spin" size={15} /> : mixPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Rendering preview…' : cueStarting ? 'Cancel cue' : mixPlaying ? 'Pause mix' : isCurrentMixPreview ? 'Play mix' : 'Render mix preview'}</button>
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
         <button className="export-button" type="button" disabled={exporting || renderingPreview} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
