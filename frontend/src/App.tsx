@@ -357,6 +357,10 @@ function TrackMixer({ job }: { job: Job }) {
   const [solo, setSolo] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const [originalPlaying, setOriginalPlaying] = useState(false);
+  const [startCueEnabled, setStartCueEnabled] = useState(false);
+  const [startCueAvailable, setStartCueAvailable] = useState(false);
+  const [startCueGap, setStartCueGap] = useState(0.1);
+  const [cueStarting, setCueStarting] = useState(false);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [format, setFormat] = useState('mp3');
   const [fineTuning, setFineTuning] = useState(false);
@@ -373,6 +377,9 @@ function TrackMixer({ job }: { job: Job }) {
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const originalAudioRef = useRef<HTMLAudioElement | null>(null);
+  const startCueAudioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackRequestRef = useRef(0);
+  const cuePlaybackBypassRef = useRef(false);
   const mixPreviewUrlRef = useRef<string | null>(null);
   const mixPreviewSignatureRef = useRef('');
   const audioUrlRef = useRef<string | null>(null);
@@ -396,6 +403,20 @@ function TrackMixer({ job }: { job: Job }) {
     ? (isCurrentMixPreview ? mixPreviewUrl : undefined)
     : originalAudioUrl;
 
+  useEffect(() => {
+    const cue = new Audio('/start.mp3');
+    cue.preload = 'auto';
+    startCueAudioRef.current = cue;
+    void fetch('/start.mp3', { method: 'HEAD' })
+      .then((response) => setStartCueAvailable(response.ok && (response.headers.get('content-type') ?? '').startsWith('audio/')))
+      .catch(() => setStartCueAvailable(false));
+    return () => {
+      playbackRequestRef.current += 1;
+      cue.pause();
+      startCueAudioRef.current = null;
+    };
+  }, []);
+
   useEffect(() => () => {
     audioRef.current?.pause();
     originalAudioRef.current?.pause();
@@ -403,6 +424,47 @@ function TrackMixer({ job }: { job: Job }) {
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     if (mixPreviewUrlRef.current) URL.revokeObjectURL(mixPreviewUrlRef.current);
   }, []);
+
+  function cancelStartCue() {
+    playbackRequestRef.current += 1;
+    startCueAudioRef.current?.pause();
+    if (startCueAudioRef.current) startCueAudioRef.current.currentTime = 0;
+    setCueStarting(false);
+  }
+
+  async function playWithStartCue(audio: HTMLAudioElement) {
+    if (!startCueEnabled) {
+      await audio.play();
+      return;
+    }
+    const cue = startCueAudioRef.current;
+    if (!cue) throw new Error('Start cue is unavailable.');
+    const request = ++playbackRequestRef.current;
+    setCueStarting(true);
+    try {
+      cue.pause();
+      cue.currentTime = 0;
+      const cueEnded = new Promise<void>((resolve, reject) => {
+        cue.addEventListener('ended', () => resolve(), { once: true });
+        cue.addEventListener('error', () => reject(new Error('Could not play start.mp3.')), { once: true });
+      });
+      try {
+        await cue.play();
+        await cueEnded;
+      } catch {
+        throw new Error('Could not play start.mp3. Add the cue file at frontend/public/start.mp3.');
+      }
+      if (playbackRequestRef.current !== request) return;
+      if (startCueGap > 0) await new Promise((resolve) => window.setTimeout(resolve, startCueGap * 1000));
+      if (playbackRequestRef.current === request) {
+        cuePlaybackBypassRef.current = true;
+        try { await audio.play(); }
+        finally { cuePlaybackBypassRef.current = false; }
+      }
+    } finally {
+      if (playbackRequestRef.current === request) setCueStarting(false);
+    }
+  }
 
   useEffect(() => {
     if (mixPreviewUrl && mixPreviewSignature !== previewSignature) {
@@ -441,6 +503,7 @@ function TrackMixer({ job }: { job: Job }) {
 
   async function preview(stem: string) {
     setError('');
+    if (cueStarting) cancelStartCue();
     if (playing === stem && audioRef.current) {
       audioRef.current.pause();
       setPlaying(null);
@@ -468,7 +531,7 @@ function TrackMixer({ job }: { job: Job }) {
       gainNodeRef.current = gainNode;
       audioRef.current = audio;
       audio.onended = () => setPlaying(null);
-      await audio.play();
+      await playWithStartCue(audio);
       setPlaying(stem);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Stem preview is unavailable.');
@@ -484,7 +547,7 @@ function TrackMixer({ job }: { job: Job }) {
 
   async function prepareMixedPreview(audio: HTMLAudioElement) {
     if (isCurrentMixPreview && mixPreviewUrl) {
-      try { await audio.play(); }
+      try { await playWithStartCue(audio); }
       catch (reason) { setError(reason instanceof Error ? reason.message : 'Rendered mix preview could not be played.'); }
       return;
     }
@@ -530,7 +593,7 @@ function TrackMixer({ job }: { job: Job }) {
         if (audio.readyState >= 1) resolve();
       });
       audio.currentTime = Math.min(seekTo, Math.max(0, audio.duration - 0.05));
-      await audio.play();
+      await playWithStartCue(audio);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Mix preview could not be rendered.');
     } finally {
@@ -591,8 +654,8 @@ function TrackMixer({ job }: { job: Job }) {
             </label>
             <span className={`track-number track-number-${index}`}>{String(index + 1).padStart(2, '0')}</span>
             <div className="mixer-track-name"><h3>{stem}</h3><span>{muted[stem] ? 'MUTED' : solo === stem ? 'SOLO' : 'READY'}</span></div>
-            <button className="icon-button preview-button" type="button" title={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} aria-label={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} disabled={renderingPreview || !enabled[stem] || previewing === stem} onClick={() => void preview(stem)}>
-              {previewing === stem ? <LoaderCircle className="spin" size={16} /> : playing === stem ? <Pause size={16} /> : <Play size={16} />}
+            <button className="icon-button preview-button" type="button" title={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} aria-label={playing === stem ? `Pause ${stem}` : `Preview ${stem}`} disabled={renderingPreview || !enabled[stem] || previewing === stem} onClick={() => cueStarting ? cancelStartCue() : void preview(stem)}>
+              {previewing === stem || cueStarting ? <LoaderCircle className="spin" size={16} /> : playing === stem ? <Pause size={16} /> : <Play size={16} />}
             </button>
             <label className="gain-control"><Volume2 size={15} /><input type="range" min="0" max="150" value={gains[stem]} disabled={renderingPreview} aria-label={`${stem} volume ${gains[stem]} percent`} onChange={(event) => changeGain(stem, Number(event.target.value))} /><span>{gains[stem]}%</span></label>
             <button className={`text-toggle${solo === stem ? ' is-active' : ''}`} type="button" disabled={renderingPreview} aria-pressed={solo === stem} onClick={() => setSolo((current) => current === stem ? null : stem)}>SOLO</button>
@@ -603,6 +666,16 @@ function TrackMixer({ job }: { job: Job }) {
             }}>MUTE</button>
           </div>
         ))}
+      </div>
+      <div className="start-cue-controls">
+        <label><input type="checkbox" checked={startCueEnabled} disabled={renderingPreview || !startCueAvailable} onChange={(event) => setStartCueEnabled(event.target.checked)} /> Play start cue before previews</label>
+        <div className="start-cue-adjust" aria-label="Adjust the pause between the start cue and track">
+          <button type="button" aria-label="Move start cue closer to the track" disabled={!startCueEnabled || startCueGap <= 0.1} onClick={() => setStartCueGap((gap) => Math.max(0.1, Math.round((gap - 0.1) * 10) / 10))}>−</button>
+          <span>{startCueGap.toFixed(1)}s gap</span>
+          <button type="button" aria-label="Move start cue farther from the track" disabled={!startCueEnabled} onClick={() => setStartCueGap((gap) => Math.round((gap + 0.1) * 10) / 10)}>+</button>
+          <small>0.1-second steps</small>
+        </div>
+        {!startCueAvailable && <small className="start-cue-unavailable">Add start.mp3 to frontend/public/ to enable this cue.</small>}
       </div>
       <div className="export-row">
         <p>Selected tracks retain their original timing.</p>
@@ -639,7 +712,12 @@ function TrackMixer({ job }: { job: Job }) {
             src={previewAudioUrl ?? undefined}
             controls={!needsEditedPreview}
             preload="metadata"
-            onPlay={() => setOriginalPlaying(true)}
+            onPlay={(event) => {
+              if (startCueEnabled && !cuePlaybackBypassRef.current) {
+                event.currentTarget.pause();
+                void playWithStartCue(event.currentTarget).catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not play the start cue.'));
+              } else setOriginalPlaying(true);
+            }}
             onPause={() => setOriginalPlaying(false)}
             onEnded={() => setOriginalPlaying(false)}
             onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
@@ -652,12 +730,13 @@ function TrackMixer({ job }: { job: Job }) {
               setPlayhead(audio.currentTime);
             }}
           />
-          {needsEditedPreview && <button className="export-button" type="button" aria-label={originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
+          {needsEditedPreview && <button className="export-button" type="button" aria-label={cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
             const audio = originalAudioRef.current;
             if (!audio) return;
+            if (cueStarting) { cancelStartCue(); return; }
             if (originalPlaying) audio.pause();
             else void prepareMixedPreview(audio);
-          }}>{renderingPreview ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Preparing edited preview…' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'}</button>}
+          }}>{renderingPreview || cueStarting ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Preparing edited preview…' : cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'}</button>}
           <div className="audio-timeline">
             <span>{formatAudioTime(playhead)}</span>
             <input
