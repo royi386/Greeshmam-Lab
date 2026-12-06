@@ -27,7 +27,7 @@ from app.audio import AudioValidationError, canonical_youtube_url, inspect_audio
 from app.config import get_settings
 from app.database import get_db, initialize_database
 from app.estimates import queue_timing
-from app.models import AudioJob, ConversionRecord, utc_now
+from app.models import AudioJob, ConversionRecord, ExportRecord, utc_now
 from app.queue import enqueue
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
@@ -178,6 +178,17 @@ async def conversion_stats(db: Session = Depends(get_db)) -> dict[str, int]:
     ).subquery()
     count = db.scalar(select(func.count()).select_from(conversion_ids)) or 0
     return {"conversions": count}
+
+
+@app.get("/api/stats")
+async def portal_stats(db: Session = Depends(get_db)) -> dict[str, int]:
+    conversion_ids = union(
+        select(ConversionRecord.job_id),
+        select(AudioJob.id).where(AudioJob.status == "completed"),
+    ).subquery()
+    conversions = db.scalar(select(func.count()).select_from(conversion_ids)) or 0
+    exports = db.scalar(select(func.count()).select_from(ExportRecord)) or 0
+    return {"conversions": conversions, "exports": exports}
 
 
 @app.post("/api/jobs", status_code=202)
@@ -389,6 +400,8 @@ async def mix_job(
 ) -> FileResponse:
     token = request.headers.get("x-job-token", "")
     job = require_job(job_id, token, db)
+    db.add(ExportRecord(id=str(uuid.uuid4()), job_id=job.id))
+    db.commit()
     if job.status != "completed" or not job.stems_path:
         raise HTTPException(status_code=409, detail="Audio separation is not complete.")
     if body.format not in {"wav", "mp3", "flac"}:

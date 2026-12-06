@@ -208,6 +208,7 @@ def test_mix_export_requires_token_and_applies_valid_format(client):
     assert response.headers["x-export-filename"] == "song Mix.wav"
     assert "filename*=utf-8''song%20Mix.wav" in response.headers["content-disposition"]
     assert response.content[:4] == b"RIFF"
+    assert test_client.get("/api/stats").json() == {"conversions": 1, "exports": 1}
 
 
 def test_mix_export_uses_youtube_title_in_download_filename(client):

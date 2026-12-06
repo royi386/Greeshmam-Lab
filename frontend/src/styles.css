@@ -161,7 +161,10 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 @keyframes mixer-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 .footer { min-height: 63px; display: flex; align-items: center; gap: 22px; margin-top: 59px; border-top: 1px solid #29312d; color: #78857b; font-size: 9px; }
 .footer span { display: inline-flex; align-items: center; gap: 7px; }
-.footer .conversion-count { color: #b6ed66; }
+.footer-stat { position: relative; padding: 5px 3px; color: #b6ed66; border: 0; background: transparent; font: inherit; cursor: pointer; }
+.footer-stat-tooltip { position: absolute; z-index: 5; left: 50%; bottom: calc(100% + 8px); width: max-content; padding: 7px 9px; color: #e8eee8; border: 1px solid #445144; border-radius: 3px; background: #1b241d; box-shadow: 0 5px 16px #0006; font: 10px var(--mono); opacity: 0; visibility: hidden; transform: translate(-50%, 3px); transition: opacity 120ms ease, transform 120ms ease, visibility 120ms; pointer-events: none; }
+.footer-stat:hover .footer-stat-tooltip, .footer-stat:focus-visible .footer-stat-tooltip, .footer-stat[aria-expanded="true"] .footer-stat-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.footer-stat:focus-visible { outline: 1px solid var(--green); outline-offset: 2px; }
 .footer-version { margin-left: auto; color: #9eab9f; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .spin { animation: spin 1s linear infinite; }

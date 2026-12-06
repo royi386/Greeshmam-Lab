@@ -73,14 +73,17 @@ export default function App() {
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [error, setError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
-  const [conversionCount, setConversionCount] = useState<number | null>(null);
+  const [portalStats, setPortalStats] = useState<{ conversions: number; exports: number } | null>(null);
+  const [activeStatTip, setActiveStatTip] = useState<'conversions' | 'exports' | null>(null);
 
-  async function refreshConversionCount() {
+  async function refreshPortalStats() {
     try {
-      const response = await fetch('/api/stats/conversions');
+      const response = await fetch('/api/stats');
       if (!response.ok) return;
       const result = await response.json();
-      if (Number.isInteger(result.conversions) && result.conversions >= 0) setConversionCount(result.conversions);
+      if (Number.isInteger(result.conversions) && result.conversions >= 0 && Number.isInteger(result.exports) && result.exports >= 0) {
+        setPortalStats({ conversions: result.conversions, exports: result.exports });
+      }
     } catch {
       // Keep the counter placeholder if the stats endpoint is temporarily unavailable.
     }
@@ -126,7 +129,7 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => { void refreshConversionCount(); }, []);
+  useEffect(() => { void refreshPortalStats(); }, []);
 
   async function installApp() {
     if (!installPrompt) return;
@@ -166,7 +169,7 @@ export default function App() {
               if (!data) continue;
               const status = JSON.parse(data.slice(6));
               updateJob(activeJob.id, status);
-              if (status.status === 'completed') void refreshConversionCount();
+              if (status.status === 'completed') void refreshPortalStats();
               if (['failed', 'completed', 'cancelled'].includes(status.status)) return;
             }
           }
@@ -347,7 +350,7 @@ export default function App() {
                 );
               })()}
             </article>
-            {job.status === 'completed' && <TrackMixer key={job.id} job={job} />}
+            {job.status === 'completed' && <TrackMixer key={job.id} job={job} onExport={refreshPortalStats} />}
           </div>
         ))}
         <p className="history-retention">Your history is saved in this browser for 24 hours. You can close the app and return later.</p>
@@ -356,14 +359,21 @@ export default function App() {
       <footer className="footer">
         <span><Headphones size={14} /> TOKEN-GATED JOBS</span>
         <span>FILES AUTO-REMOVE AFTER 24 HOURS</span>
-        <span className="conversion-count" aria-live="polite">CONVERSIONS · {conversionCount === null ? '—' : conversionCount.toLocaleString()}</span>
+        <button className="footer-stat" type="button" aria-label={`Conversions - ${portalStats?.conversions.toLocaleString() ?? 'loading'}`} aria-expanded={activeStatTip === 'conversions'} onClick={() => setActiveStatTip(activeStatTip === 'conversions' ? null : 'conversions')}>
+          C - {portalStats === null ? '—' : portalStats.conversions.toLocaleString()}
+          <span className="footer-stat-tooltip" role="tooltip">Conversions - {portalStats === null ? '—' : portalStats.conversions.toLocaleString()}</span>
+        </button>
+        <button className="footer-stat" type="button" aria-label={`Exports - ${portalStats?.exports.toLocaleString() ?? 'loading'}`} aria-expanded={activeStatTip === 'exports'} onClick={() => setActiveStatTip(activeStatTip === 'exports' ? null : 'exports')}>
+          E - {portalStats === null ? '—' : portalStats.exports.toLocaleString()}
+          <span className="footer-stat-tooltip" role="tooltip">Exports - {portalStats === null ? '—' : portalStats.exports.toLocaleString()}</span>
+        </button>
         <span className="footer-version">By Roy Varghese</span>
       </footer>
     </main>
   );
 }
 
-function TrackMixer({ job }: { job: Job }) {
+function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const titleId = `mixer-title-${job.id}`;
   const songDuration = Math.max(0, job.duration_seconds);
   const clampTime = (time: number) => Math.min(songDuration, Math.max(0, Number.isFinite(time) ? time : 0));
@@ -673,6 +683,7 @@ function TrackMixer({ job }: { job: Job }) {
       setError(reason instanceof Error ? reason.message : 'Mix export failed.');
     } finally {
       setExporting(false);
+      onExport();
     }
   }
 
