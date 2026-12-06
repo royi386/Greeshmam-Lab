@@ -26,6 +26,11 @@ def cleanup_expired_jobs() -> None:
         for job in jobs:
             created = job.created_at.timestamp()
             if created < cutoff:
+                if job.status == "completed" and session.get(ConversionRecord, job.id) is None:
+                    session.add(ConversionRecord(
+                        job_id=job.id,
+                        completed_at=job.completed_at or job.updated_at or job.created_at,
+                    ))
                 if job.storage_path:
                     Path(job.storage_path).unlink(missing_ok=True)
                 if job.stems_path:

@@ -3,13 +3,15 @@ import io
 import math
 import subprocess
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import wave
 
 from app.database import get_session_factory
 from app.main import get_client_ip, token_digest
-from app.models import AudioJob, ConversionRecord, utc_now
+from app.models import AudioJob, ConversionRecord, ExportRecord, utc_now
+from app.worker import cleanup_expired_jobs
 
 
 def test_conversion_counter_counts_completed_jobs_and_persists_after_job_cleanup(client):
@@ -25,6 +27,27 @@ def test_conversion_counter_counts_completed_jobs_and_persists_after_job_cleanup
 
     assert response.status_code == 200
     assert response.json() == {"conversions": 2}
+
+
+def test_portal_counters_persist_after_expired_job_cleanup(client):
+    test_client, _, settings = client
+    job_id, _ = create_completed_job(settings)
+    export_id = str(uuid.uuid4())
+    session = get_session_factory()()
+    job = session.get(AudioJob, job_id)
+    job.created_at = utc_now() - timedelta(hours=25)
+    session.add(ExportRecord(id=export_id, job_id=job_id))
+    session.commit()
+    session.close()
+
+    cleanup_expired_jobs()
+
+    assert test_client.get("/api/stats").json() == {"conversions": 1, "exports": 1}
+    session = get_session_factory()()
+    assert session.get(AudioJob, job_id) is None
+    assert session.get(ConversionRecord, job_id) is not None
+    assert session.get(ExportRecord, export_id) is not None
+    session.close()
 
 
 def test_upload_creates_token_gated_job(client, monkeypatch):
