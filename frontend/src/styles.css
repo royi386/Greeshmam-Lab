@@ -153,7 +153,14 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .audio-timeline input { width: 100%; accent-color: var(--green); cursor: pointer; }
 .fine-tune-range { display: flex; align-items: center; gap: 12px; margin-top: 9px; }
 .fine-tune-range label { display: flex; align-items: center; gap: 7px; color: #7f8e83; font: 9px var(--mono); }
-.fine-tune-range input { width: 92px; height: 32px; padding: 0 8px; color: #e8eee8; border: 1px solid #3c493f; border-radius: 3px; background: #1a211c; font: 11px var(--mono); }
+.section-time-control { gap: 7px; }
+.section-time-input { display: inline-flex; align-items: stretch; overflow: hidden; border: 1px solid #3c493f; border-radius: 3px; background: #1a211c; }
+.fine-tune-range .section-time-input input { width: 76px; height: 40px; padding: 0 7px; color: #e8eee8; border: 0; border-radius: 0; background: transparent; font: 11px var(--mono); }
+.section-time-input input::-webkit-inner-spin-button, .section-time-input input::-webkit-outer-spin-button { opacity: 1; }
+.section-time-buttons { display: grid; grid-template-columns: 1fr 1fr; border-left: 1px solid #3c493f; }
+.section-time-buttons button { width: 38px; min-height: 40px; padding: 0; color: var(--green); border: 0; background: #202a1e; font: 16px var(--mono); line-height: 1; cursor: pointer; touch-action: manipulation; }
+.section-time-buttons button + button { border-left: 1px solid #3c493f; }
+.section-time-buttons button:disabled { opacity: .4; cursor: not-allowed; }
 .mark-time-button { min-height: 30px; padding: 0 8px; color: #c9ed9d; border: 1px solid #44543d; border-radius: 3px; background: #202a1e; font-size: 10px; cursor: pointer; white-space: nowrap; }
 .mark-time-button:disabled { opacity: .5; cursor: progress; }
 .add-range-button { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; padding: 6px 0; color: var(--green); border: 0; background: transparent; font-size: 11px; cursor: pointer; }
@@ -208,6 +215,7 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
   .export-row > p { flex-basis: 100%; }
   .format-select { margin-left: auto; }
   .fine-tune-range { flex-wrap: wrap; gap: 8px; }
+  .section-time-buttons button { width: 42px; min-height: 44px; }
   .footer { flex-wrap: wrap; gap: 11px 17px; margin-top: 42px; padding: 14px 0; }
   .footer span:nth-child(2) { flex-basis: 100%; order: 2; }
   .footer-version { margin-left: auto; }
