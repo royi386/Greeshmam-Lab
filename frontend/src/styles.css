@@ -156,7 +156,8 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .section-time-control { gap: 7px; }
 .section-time-input { display: inline-flex; align-items: stretch; overflow: hidden; border: 1px solid #3c493f; border-radius: 3px; background: #1a211c; }
 .fine-tune-range .section-time-input input { width: 76px; height: 40px; padding: 0 7px; color: #e8eee8; border: 0; border-radius: 0; background: transparent; font: 11px var(--mono); }
-.section-time-input input::-webkit-inner-spin-button, .section-time-input input::-webkit-outer-spin-button { opacity: 1; }
+.section-time-input input { appearance: textfield; -moz-appearance: textfield; }
+.section-time-input input::-webkit-inner-spin-button, .section-time-input input::-webkit-outer-spin-button { display: none; -webkit-appearance: none; margin: 0; }
 .section-time-buttons { display: grid; grid-template-columns: 1fr 1fr; border-left: 1px solid #3c493f; }
 .section-time-buttons button { width: 38px; min-height: 40px; padding: 0; color: var(--green); border: 0; background: #202a1e; font: 16px var(--mono); line-height: 1; cursor: pointer; touch-action: manipulation; }
 .section-time-buttons button + button { border-left: 1px solid #3c493f; }
