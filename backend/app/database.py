@@ -1,7 +1,8 @@
 from collections.abc import Generator
+from datetime import timedelta
 from functools import lru_cache
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -55,3 +56,22 @@ def initialize_database() -> None:
             connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN started_at TIMESTAMP WITH TIME ZONE"))
         if "completed_at" not in columns:
             connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN completed_at TIMESTAMP WITH TIME ZONE"))
+        if "expires_at" not in columns:
+            connection.execute(text("ALTER TABLE audio_jobs ADD COLUMN expires_at TIMESTAMP WITH TIME ZONE"))
+            rows = connection.execute(select(models.AudioJob.id, models.AudioJob.created_at)).all()
+            from app.models import utc_now
+            ttl = timedelta(hours=get_settings().job_ttl_hours)
+            for job_id, created_at in rows:
+                if created_at is not None:
+                    if created_at.tzinfo is None:
+                        from datetime import timezone
+                        created_at = created_at.replace(tzinfo=timezone.utc)
+                    connection.execute(
+                        text("UPDATE audio_jobs SET expires_at = :expires_at WHERE id = :job_id"),
+                        {"expires_at": created_at + ttl, "job_id": job_id},
+                    )
+                else:
+                    connection.execute(
+                        text("UPDATE audio_jobs SET expires_at = :expires_at WHERE id = :job_id"),
+                        {"expires_at": utc_now() + ttl, "job_id": job_id},
+                    )

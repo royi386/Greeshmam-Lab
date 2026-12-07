@@ -80,6 +80,11 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .track-icon { color: var(--green); background: #202a1e; }
 .job-main { flex: 1; min-width: 180px; }
 .job-main p span { padding: 0 4px; color: #68756c; }
+.workflow-expiry { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; color: #95a18f; font: 10px var(--mono); }
+.workflow-expiry button { display: inline-flex; align-items: center; gap: 5px; margin-left: 5px; padding: 5px 8px; color: var(--green); border: 1px solid #40503b; border-radius: 3px; background: #1a241b; font: 10px var(--mono); cursor: pointer; }
+.workflow-expiry button:hover:not(:disabled) { background: #273526; }
+.workflow-expiry button:disabled { opacity: .55; cursor: wait; }
+.expiry-error { margin: 5px 0 0 !important; color: #ff9a88 !important; }
 .job-status { display: inline-flex; align-items: center; gap: 6px; color: #b6ed66; }
 .job-status.failed { color: #ff9a88; }
 .job-status.completed { color: #b6ed66; }

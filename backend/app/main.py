@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from datetime import timedelta, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -136,6 +137,9 @@ def require_job(job_id: str, token: str, db: Session) -> AudioJob:
 
 
 def job_payload(job: AudioJob, db: Session | None = None, redis: Redis | None = None) -> dict:
+    expires_at = job.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
     payload = {
         "id": job.id,
         "filename": job.filename,
@@ -148,6 +152,7 @@ def job_payload(job: AudioJob, db: Session | None = None, redis: Redis | None = 
         "stems": [f"/api/jobs/{job.id}/stems/{name}.wav" for name in ("vocals", "drums", "bass", "guitar", "piano", "other")] if job.status == "completed" else [],
         "error": job.error_message,
         "created_at": job.created_at.isoformat(),
+        "expires_at": expires_at.isoformat(),
     }
     if db is not None and redis is not None:
         payload.update(queue_timing(job, db, redis, get_settings()))
@@ -257,6 +262,7 @@ async def create_job(
         status="queued",
         created_at=utc_now(),
         updated_at=utc_now(),
+        expires_at=utc_now() + timedelta(hours=settings.job_ttl_hours),
     )
     db.add(job)
     db.commit()
@@ -305,6 +311,7 @@ def create_youtube_job(
         status="queued",
         created_at=utc_now(),
         updated_at=utc_now(),
+        expires_at=utc_now() + timedelta(hours=settings.job_ttl_hours),
     )
     db.add(job)
     db.commit()
@@ -331,6 +338,25 @@ def get_job(
 ) -> dict:
     token = request.headers.get("x-job-token", "")
     return job_payload(require_job(job_id, token, db), db, redis)
+
+
+@app.post("/api/jobs/{job_id}/reset-expiry")
+def reset_job_expiry(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    now = utc_now()
+    expires_at = job.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        raise HTTPException(status_code=410, detail="This workflow has expired and can no longer be extended.")
+    job.expires_at = now + timedelta(hours=get_settings().job_ttl_hours)
+    db.commit()
+    return {"expires_at": job.expires_at.isoformat()}
 
 
 @app.get("/api/jobs/{job_id}/stems/{name}.wav")

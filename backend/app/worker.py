@@ -19,13 +19,16 @@ logger = logging.getLogger("audio_portal.worker")
 
 def cleanup_expired_jobs() -> None:
     settings = get_settings()
-    cutoff = utc_now().timestamp() - settings.job_ttl_hours * 3600
+    now = utc_now()
     session = get_session_factory()()
     try:
         jobs = session.scalars(select(AudioJob)).all()
         for job in jobs:
-            created = job.created_at.timestamp()
-            if created < cutoff:
+            expires_at = job.expires_at
+            if expires_at.tzinfo is None:
+                from datetime import timezone
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= now:
                 if job.status == "completed" and session.get(ConversionRecord, job.id) is None:
                     session.add(ConversionRecord(
                         job_id=job.id,

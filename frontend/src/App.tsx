@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, Smartphone, Upload, Volume2, X } from 'lucide-react';
+import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, RotateCcw, Smartphone, Upload, Volume2, X } from 'lucide-react';
 
 type Job = {
   id: string;
@@ -15,6 +15,7 @@ type Job = {
   error?: string | null;
   access_token: string;
   saved_at: number;
+  expires_at?: string;
 };
 
 const MAX_FILE_BYTES = 400 * 1024 * 1024;
@@ -51,12 +52,23 @@ function formatEta(seconds: number | null | undefined) {
   return `about ${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 }
 
+function formatRemaining(expiresAt: string | undefined, now: number) {
+  if (!expiresAt) return '24:00:00';
+  const remaining = Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000));
+  const days = Math.floor(remaining / 86400);
+  const hours = Math.floor((remaining % 86400) / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const seconds = remaining % 60;
+  const time = [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':');
+  return days > 0 ? `${days}d ${time}` : time;
+}
+
 function readJobHistory(): Job[] {
   try {
     const saved = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY) ?? '[]') as Job[];
     const cutoff = Date.now() - JOB_HISTORY_TTL_MS;
     return Array.isArray(saved)
-      ? saved.filter((job) => job && typeof job.id === 'string' && typeof job.access_token === 'string' && typeof job.saved_at === 'number' && job.saved_at > cutoff && ['queued', 'processing', 'completed', 'failed'].includes(job.status))
+      ? saved.filter((job) => job && typeof job.id === 'string' && typeof job.access_token === 'string' && typeof job.saved_at === 'number' && ['queued', 'processing', 'completed', 'failed'].includes(job.status) && (job.expires_at ? Date.parse(job.expires_at) > Date.now() : job.saved_at > cutoff))
       : [];
   } catch {
     return [];
@@ -75,6 +87,14 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [portalStats, setPortalStats] = useState<{ conversions: number; exports: number } | null>(null);
   const [activeStatTip, setActiveStatTip] = useState<'conversions' | 'exports' | null>(null);
+  const [clockNow, setClockNow] = useState(Date.now());
+  const [resettingJob, setResettingJob] = useState<string | null>(null);
+  const [expiryError, setExpiryError] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function refreshPortalStats() {
     try {
@@ -110,6 +130,24 @@ export default function App() {
 
   function removeJob(jobId: string) {
     saveJobs(jobsRef.current.filter((existing) => existing.id !== jobId));
+  }
+
+  async function resetExpiry(job: Job) {
+    setResettingJob(job.id);
+    setExpiryError((current) => ({ ...current, [job.id]: '' }));
+    try {
+      const response = await fetch(`/api/jobs/${job.id}/reset-expiry`, {
+        method: 'POST',
+        headers: { 'X-Job-Token': job.access_token },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail ?? 'Could not reset workflow time.');
+      updateJob(job.id, { expires_at: result.expires_at, saved_at: Date.now() });
+    } catch (reason) {
+      setExpiryError((current) => ({ ...current, [job.id]: reason instanceof Error ? reason.message : 'Could not reset workflow time.' }));
+    } finally {
+      setResettingJob(null);
+    }
   }
 
   useEffect(() => {
@@ -186,7 +224,7 @@ export default function App() {
   useEffect(() => {
     const timeout = window.setInterval(() => {
       const cutoff = Date.now() - JOB_HISTORY_TTL_MS;
-      const retained = jobsRef.current.filter((job) => job.saved_at > cutoff);
+      const retained = jobsRef.current.filter((job) => Date.parse(job.expires_at ?? '') > Date.now() || (!job.expires_at && job.saved_at > cutoff));
       if (retained.length !== jobsRef.current.length) saveJobs(retained);
     }, 60_000);
     return () => window.clearInterval(timeout);
@@ -323,7 +361,7 @@ export default function App() {
           <div className="workflow-item" key={job.id}>
             <article className="job-row">
               <div className="track-icon"><FileAudio2 size={19} /></div>
-              <div className="job-main"><h3>{job.filename}</h3><p>{job.source_type === 'youtube' ? (job.duration_seconds ? formatDuration(job.duration_seconds) : 'YouTube source') : `${formatDuration(job.duration_seconds)} · ${formatBytes(job.size_bytes)}`}</p></div>
+              <div className="job-main"><h3>{job.filename}</h3><p>{job.source_type === 'youtube' ? (job.duration_seconds ? formatDuration(job.duration_seconds) : 'YouTube source') : `${formatDuration(job.duration_seconds)} · ${formatBytes(job.size_bytes)}`}</p><div className="workflow-expiry"><Clock3 size={12} /> {formatRemaining(job.expires_at, clockNow)} remaining <button type="button" onClick={() => void resetExpiry(job)} disabled={resettingJob === job.id || Date.parse(job.expires_at ?? '') <= clockNow}><RotateCcw size={12} />{resettingJob === job.id ? 'Resetting…' : 'Reset time'}</button></div>{expiryError[job.id] && <p className="expiry-error" role="alert">{expiryError[job.id]}</p>}</div>
               <div className={`job-status ${job.status}`}>
                 {job.status === 'failed' ? <X size={14} /> : job.status === 'completed' ? <Check size={14} /> : job.status === 'processing' ? <LoaderCircle className="spin" size={14} /> : <Clock3 size={14} />}
                 {job.status.toUpperCase()}
