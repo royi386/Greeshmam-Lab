@@ -30,6 +30,7 @@ from app.database import get_db, initialize_database
 from app.estimates import queue_timing
 from app.models import AudioJob, ConversionRecord, ExportRecord, utc_now
 from app.queue import enqueue
+from app.projects import ProjectArchiveError, build_project_archive, extract_project_archive
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
 logging.basicConfig(level=logging.INFO)
@@ -92,6 +93,12 @@ class MixRequest(BaseModel):
     original_ranges: list[OriginalRange] = Field(default_factory=list, max_length=20)
     start_cue: bool = False
     start_cue_offset: float = Field(default=0, ge=-30, le=600)
+
+
+class ProjectExportRequest(BaseModel):
+    fine_tuning: bool = False
+    sections: list[OriginalRange] = Field(default_factory=list, max_length=50)
+    mixer_settings: dict[str, object] = Field(default_factory=dict)
 
 
 class YoutubeJobRequest(BaseModel):
@@ -338,6 +345,183 @@ def get_job(
 ) -> dict:
     token = request.headers.get("x-job-token", "")
     return job_payload(require_job(job_id, token, db), db, redis)
+
+
+@app.post("/api/jobs/import", status_code=201)
+async def import_project(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> dict:
+    check_rate_limit(redis, get_client_ip(request))
+    settings = get_settings()
+    exports_root = settings.data_root / "exports"
+    exports_root.mkdir(parents=True, exist_ok=True)
+    upload_path = exports_root / f".project-import-{uuid.uuid4().hex}.zip"
+    project_id = str(uuid.uuid4())
+    staging_path = exports_root / f".project-import-{project_id}"
+    installed_source: Path | None = None
+    installed_stems: Path | None = None
+    total_bytes = 0
+    try:
+        with upload_path.open("xb") as destination:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > settings.max_project_bytes:
+                    raise HTTPException(status_code=413, detail="Project file exceeds the allowed size.")
+                destination.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="The project file is empty.")
+        try:
+            imported = await run_in_threadpool(extract_project_archive, upload_path, staging_path, settings)
+        except ProjectArchiveError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+        upload_path_final = settings.data_root / "uploads" / f"{project_id}{Path(imported['source_path']).suffix}"
+        stems_path_final = settings.data_root / "stems" / project_id
+        upload_path_final.parent.mkdir(parents=True, exist_ok=True)
+        stems_path_final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(imported["source_path"]), upload_path_final)
+        installed_source = upload_path_final
+        shutil.move(str(imported["stems_path"]), stems_path_final)
+        installed_stems = stems_path_final
+
+        now = utc_now()
+        raw_token = secrets.token_urlsafe(32)
+        job = AudioJob(
+            id=project_id,
+            token_hash=token_digest(raw_token),
+            filename=imported["filename"],
+            storage_path=str(upload_path_final),
+            source_url=None,
+            size_bytes=upload_path_final.stat().st_size,
+            duration_seconds=imported["duration_seconds"],
+            progress=1.0,
+            progress_stage="Complete",
+            status="completed",
+            stems_path=str(stems_path_final),
+            created_at=now,
+            completed_at=now,
+            expires_at=now + timedelta(seconds=imported["remaining_seconds"]),
+            updated_at=now,
+        )
+        db.add(job)
+        db.commit()
+        return {
+            **job_payload(job),
+            "access_token": raw_token,
+            "project_settings": {
+                "fine_tuning": imported["fine_tuning"],
+                "sections": imported["sections"],
+                "mixer_settings": imported["mixer_settings"],
+            },
+        }
+    except HTTPException:
+        db.rollback()
+        if installed_source:
+            installed_source.unlink(missing_ok=True)
+        if installed_stems:
+            shutil.rmtree(installed_stems, ignore_errors=True)
+        raise
+    except Exception as error:
+        db.rollback()
+        if installed_source:
+            installed_source.unlink(missing_ok=True)
+        if installed_stems:
+            shutil.rmtree(installed_stems, ignore_errors=True)
+        logger.exception("Could not store imported project")
+        raise HTTPException(status_code=500, detail="Unable to store imported project.") from error
+    finally:
+        await file.close()
+        upload_path.unlink(missing_ok=True)
+        shutil.rmtree(staging_path, ignore_errors=True)
+
+
+@app.post("/api/jobs/{job_id}/project")
+async def export_project(
+    job_id: str,
+    body: ProjectExportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> FileResponse:
+    check_rate_limit(redis, get_client_ip(request))
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    if job.status != "completed" or not job.stems_path:
+        raise HTTPException(status_code=409, detail="Only completed workflows can be exported.")
+    expiry = job.expires_at
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    remaining_seconds = (expiry - utc_now()).total_seconds()
+    if remaining_seconds <= 0:
+        raise HTTPException(status_code=410, detail="This workflow has expired.")
+
+    settings = get_settings()
+    if not job.storage_path and job.source_url:
+        source = settings.data_root / "extracted" / job.id / "original.mp3"
+        try:
+            await run_in_threadpool(download_youtube_audio, job.source_url, source, settings.max_duration_seconds)
+        except YoutubeAudioError as error:
+            logger.warning("Could not restore the source audio for project %s: %s", job.id, error)
+            raise HTTPException(status_code=502, detail="Could not retrieve the original audio for export.") from error
+        job.storage_path = str(source)
+        db.commit()
+    if not job.storage_path:
+        raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+    source_path = Path(job.storage_path).resolve()
+    allowed_roots = [(settings.data_root / "uploads").resolve(), (settings.data_root / "extracted").resolve()]
+    if not any(source_path.is_relative_to(root) for root in allowed_roots) or not source_path.is_file():
+        raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+
+    stems_path = Path(job.stems_path).resolve()
+    if not stems_path.is_relative_to((settings.data_root / "stems").resolve()):
+        raise HTTPException(status_code=404, detail="Separated stems are unavailable.")
+    try:
+        project_size = source_path.stat().st_size + sum((stems_path / f"{name}.wav").stat().st_size for name in STEM_NAMES) + 64 * 1024
+    except OSError as error:
+        raise HTTPException(status_code=404, detail="Separated stems are unavailable.") from error
+    if project_size > settings.max_project_bytes:
+        raise HTTPException(status_code=413, detail="Project export exceeds the allowed size.")
+    for section in body.sections:
+        if section.end > job.duration_seconds:
+            raise HTTPException(status_code=422, detail="A section extends beyond the source audio.")
+
+    archive_dir = settings.data_root / "exports" / job.id
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = archive_dir / f"project-{uuid.uuid4().hex}.zip"
+    try:
+        await run_in_threadpool(
+            build_project_archive,
+            archive_path,
+            source_path,
+            stems_path,
+            filename=job.filename,
+            duration_seconds=job.duration_seconds,
+            remaining_seconds=remaining_seconds,
+            fine_tuning=body.fine_tuning,
+            sections=[section.model_dump() for section in body.sections],
+            mixer_settings=body.mixer_settings,
+        )
+    except ProjectArchiveError as error:
+        archive_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        archive_path.unlink(missing_ok=True)
+        logger.exception("Could not build project archive for %s", job_id)
+        raise HTTPException(status_code=500, detail="Unable to export project.") from error
+    if archive_path.stat().st_size > settings.max_project_bytes:
+        archive_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=413, detail="Project export exceeds the allowed size.")
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(job.filename).stem).strip("._") or "audio-project"
+    return FileResponse(
+        archive_path,
+        media_type="application/zip",
+        filename=f"{safe_name}.greeshmam.zip",
+        background=BackgroundTask(archive_path.unlink, missing_ok=True),
+    )
 
 
 @app.post("/api/jobs/{job_id}/reset-expiry")

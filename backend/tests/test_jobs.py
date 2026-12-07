@@ -1,6 +1,7 @@
 import array
 import io
 import math
+import shutil
 import subprocess
 import uuid
 from datetime import datetime, timedelta
@@ -72,6 +73,73 @@ def test_reset_job_expiry_requires_job_token(client):
     response = test_client.post(f"/api/jobs/{job_id}/reset-expiry")
 
     assert response.status_code == 404
+
+
+def test_project_export_and_import_preserve_audio_sections_and_remaining_time(client):
+    test_client, _, settings = client
+    settings.max_upload_bytes = 10 * 1024 * 1024
+    settings.max_project_bytes = 10 * 1024 * 1024
+    job_id, token = create_completed_job(settings)
+    stems_path = settings.data_root / "stems" / job_id
+    for stem in ("drums", "bass", "guitar", "piano", "other"):
+        shutil.copyfile(stems_path / "vocals.wav", stems_path / f"{stem}.wav")
+    session = get_session_factory()()
+    original = session.get(AudioJob, job_id)
+    original.expires_at = utc_now() + timedelta(hours=7, minutes=30)
+    session.commit()
+    session.close()
+    mixer_settings = {
+        "tracks": {
+            "vocals": {"enabled": True, "gain": 80, "muted": False},
+            "drums": {"enabled": False, "gain": 120, "muted": True},
+        },
+        "solo": "vocals",
+        "start_cue_enabled": True,
+        "start_cue_offset": -0.2,
+        "format": "flac",
+    }
+    export = test_client.post(
+        f"/api/jobs/{job_id}/project",
+        headers={"X-Job-Token": token},
+        json={"fine_tuning": True, "sections": [{"start": 0.1, "end": 0.8}], "mixer_settings": mixer_settings},
+    )
+
+    assert export.status_code == 200
+    assert export.headers["content-type"].startswith("application/zip")
+    imported = test_client.post(
+        "/api/jobs/import",
+        files={"file": ("project.greeshmam.zip", export.content, "application/zip")},
+    )
+
+    assert imported.status_code == 201
+    project = imported.json()
+    assert project["status"] == "completed"
+    assert project["project_settings"] == {
+        "fine_tuning": True,
+        "sections": [{"start": 0.1, "end": 0.8}],
+        "mixer_settings": {
+            "tracks": {
+                "vocals": {"enabled": True, "gain": 80.0, "muted": False},
+                "drums": {"enabled": False, "gain": 120.0, "muted": True},
+                "bass": {"enabled": True, "gain": 100.0, "muted": False},
+                "guitar": {"enabled": True, "gain": 100.0, "muted": False},
+                "piano": {"enabled": True, "gain": 100.0, "muted": False},
+                "other": {"enabled": True, "gain": 100.0, "muted": False},
+            },
+            "solo": "vocals",
+            "start_cue_enabled": True,
+            "start_cue_offset": -0.2,
+            "format": "flac",
+        },
+    }
+    imported_expiry = datetime.fromisoformat(project["expires_at"])
+    remaining = (imported_expiry - utc_now()).total_seconds()
+    assert 7 * 60 * 60 + 29 * 60 < remaining < 7 * 60 * 60 + 30 * 60
+    stem = test_client.get(
+        f"/api/jobs/{project['id']}/stems/vocals.wav",
+        headers={"X-Job-Token": project["access_token"]},
+    )
+    assert stem.status_code == 200
 
 
 def test_upload_creates_token_gated_job(client, monkeypatch):

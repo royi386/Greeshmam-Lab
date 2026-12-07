@@ -18,6 +18,15 @@ type Job = {
   expires_at?: string;
 };
 
+type SectionRange = { start: number; end: number };
+type ProjectSettings = {
+  tracks: Record<string, { enabled: boolean; gain: number; muted: boolean }>;
+  solo: string | null;
+  start_cue_enabled: boolean;
+  start_cue_offset: number;
+  format: string;
+};
+
 const MAX_FILE_BYTES = 400 * 1024 * 1024;
 const JOB_HISTORY_KEY = 'stemroom.jobs.v1';
 const JOB_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -63,6 +72,38 @@ function formatRemaining(expiresAt: string | undefined, now: number) {
   return days > 0 ? `${days}d ${time}` : time;
 }
 
+function defaultProjectSettings(): ProjectSettings {
+  return {
+    tracks: Object.fromEntries(STEMS.map((stem) => [stem, { enabled: true, gain: 100, muted: false }])),
+    solo: null,
+    start_cue_enabled: false,
+    start_cue_offset: 0,
+    format: 'mp3',
+  };
+}
+
+function readProjectSettings(key: string): ProjectSettings {
+  const defaults = defaultProjectSettings();
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<ProjectSettings> | null;
+    if (!saved || typeof saved !== 'object') return defaults;
+    for (const stem of STEMS) {
+      const track = saved.tracks?.[stem];
+      if (!track) continue;
+      defaults.tracks[stem] = {
+        enabled: typeof track.enabled === 'boolean' ? track.enabled : true,
+        gain: typeof track.gain === 'number' ? Math.max(0, Math.min(150, track.gain)) : 100,
+        muted: typeof track.muted === 'boolean' ? track.muted : false,
+      };
+    }
+    defaults.solo = typeof saved.solo === 'string' && STEMS.includes(saved.solo as typeof STEMS[number]) ? saved.solo : null;
+    defaults.start_cue_enabled = Boolean(saved.start_cue_enabled);
+    defaults.start_cue_offset = typeof saved.start_cue_offset === 'number' ? Math.max(-30, Math.min(600, saved.start_cue_offset)) : 0;
+    defaults.format = ['mp3', 'wav', 'flac'].includes(saved.format ?? '') ? saved.format! : 'mp3';
+    return defaults;
+  } catch { return defaults; }
+}
+
 function readJobHistory(): Job[] {
   try {
     const saved = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY) ?? '[]') as Job[];
@@ -77,6 +118,7 @@ function readJobHistory(): Job[] {
 
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const projectInputRef = useRef<HTMLInputElement>(null);
   const [jobs, setJobs] = useState<Job[]>(readJobHistory);
   const jobsRef = useRef<Job[]>(jobs);
   const [isDragging, setIsDragging] = useState(false);
@@ -276,6 +318,34 @@ export default function App() {
     }
   }
 
+  async function importProject(file?: File) {
+    if (!file) return;
+    setError('');
+    setIsUploading(true);
+    const body = new FormData();
+    body.append('file', file);
+    try {
+      const response = await fetch('/api/jobs/import', { method: 'POST', body });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Project could not be imported.');
+      const projectSettings = result.project_settings as { fine_tuning: boolean; sections: SectionRange[]; mixer_settings: ProjectSettings };
+      try {
+        localStorage.setItem(`audio-portal:sections:${result.id}`, JSON.stringify({ ranges: projectSettings.sections, fineTuning: projectSettings.fine_tuning }));
+        localStorage.setItem(`audio-portal:mixer:${result.id}`, JSON.stringify(projectSettings.mixer_settings));
+      } catch {
+        setError('The project imported, but this browser could not save its section and mixer settings.');
+      }
+      delete result.project_settings;
+      addJob(result as Omit<Job, 'saved_at'>);
+      void refreshPortalStats();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Project could not be imported.');
+    } finally {
+      setIsUploading(false);
+      if (projectInputRef.current) projectInputRef.current.value = '';
+    }
+  }
+
   return (
     <main className="workspace">
       <header className="topbar">
@@ -344,7 +414,7 @@ export default function App() {
       <section className="session-section" aria-labelledby="session-title">
         <div className="section-heading session-heading">
           <div><p className="section-index">02 — HISTORY</p><h2 id="session-title">Your workflows</h2></div>
-          <span className="session-count">{String(jobs.length).padStart(2, '0')} <span>· 24H</span></span>
+          <div className="session-tools"><input ref={projectInputRef} className="visually-hidden" type="file" accept=".zip,application/zip" onChange={(event) => void importProject(event.target.files?.[0])} /><button className="project-import-button" type="button" disabled={isUploading} onClick={() => projectInputRef.current?.click()}><Upload size={14} /> Import project</button><span className="session-count">{String(jobs.length).padStart(2, '0')} <span>· 24H</span></span></div>
         </div>
         {jobs.length === 0 && !isUploading && (
           <div className="empty-session">
@@ -425,8 +495,10 @@ function SectionTimeInput({ label, value, max, disabled, onChange }: { label: st
 function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const titleId = `mixer-title-${job.id}`;
   const rangeStorageKey = `audio-portal:sections:${job.id}`;
+  const mixerStorageKey = `audio-portal:mixer:${job.id}`;
   const songDuration = Math.max(0, job.duration_seconds);
   const clampTime = (time: number) => Math.min(songDuration, Math.max(0, Number.isFinite(time) ? time : 0));
+  const [savedMixerSettings] = useState(() => readProjectSettings(mixerStorageKey));
   const [savedRanges] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(rangeStorageKey) ?? 'null') as { ranges?: Array<{ start: number; end: number }>; fineTuning?: boolean } | null;
@@ -435,22 +507,22 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       return { ranges, fineTuning: Boolean(saved.fineTuning) };
     } catch { return { ranges: [], fineTuning: false }; }
   });
-  const [enabled, setEnabled] = useState<Record<string, boolean>>(() => Object.fromEntries(STEMS.map((stem) => [stem, true])));
-  const [gains, setGains] = useState<Record<string, number>>(() => Object.fromEntries(STEMS.map((stem) => [stem, 100])));
-  const [muted, setMuted] = useState<Record<string, boolean>>({});
-  const [solo, setSolo] = useState<string | null>(null);
+  const [enabled, setEnabled] = useState<Record<string, boolean>>(() => Object.fromEntries(STEMS.map((stem) => [stem, savedMixerSettings.tracks[stem].enabled])));
+  const [gains, setGains] = useState<Record<string, number>>(() => Object.fromEntries(STEMS.map((stem) => [stem, savedMixerSettings.tracks[stem].gain])));
+  const [muted, setMuted] = useState<Record<string, boolean>>(() => Object.fromEntries(STEMS.map((stem) => [stem, savedMixerSettings.tracks[stem].muted])));
+  const [solo, setSolo] = useState<string | null>(savedMixerSettings.solo);
   const [playing, setPlaying] = useState<string | null>(null);
   const [mixPlaying, setMixPlaying] = useState(false);
   const [mixPlayhead, setMixPlayhead] = useState(0);
   const [mixDuration, setMixDuration] = useState(0);
   const [originalPlaying, setOriginalPlaying] = useState(false);
-  const [startCueEnabled, setStartCueEnabled] = useState(false);
+  const [startCueEnabled, setStartCueEnabled] = useState(savedMixerSettings.start_cue_enabled);
   const [startCueAvailable, setStartCueAvailable] = useState(false);
   const [startCueDuration, setStartCueDuration] = useState(0);
-  const [startCueOffset, setStartCueOffset] = useState(0);
+  const [startCueOffset, setStartCueOffset] = useState(savedMixerSettings.start_cue_offset);
   const [cueStarting, setCueStarting] = useState(false);
   const [previewing, setPreviewing] = useState<string | null>(null);
-  const [format, setFormat] = useState('mp3');
+  const [format, setFormat] = useState(savedMixerSettings.format);
   const [fineTuning, setFineTuning] = useState(savedRanges.fineTuning);
   const [originalRanges, setOriginalRanges] = useState<Array<{ start: number; end: number }>>(savedRanges.ranges);
   const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
@@ -462,6 +534,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const [originalAudioError, setOriginalAudioError] = useState('');
   const [playhead, setPlayhead] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [exportingProject, setExportingProject] = useState(false);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mixAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -478,6 +551,16 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   useEffect(() => {
     try { localStorage.setItem(rangeStorageKey, JSON.stringify({ ranges: originalRanges, fineTuning })); } catch { /* Keep editing if browser storage is unavailable. */ }
   }, [rangeStorageKey, originalRanges, fineTuning]);
+  useEffect(() => {
+    const settings: ProjectSettings = {
+      tracks: Object.fromEntries(STEMS.map((stem) => [stem, { enabled: enabled[stem], gain: gains[stem], muted: Boolean(muted[stem]) }])),
+      solo,
+      start_cue_enabled: startCueEnabled,
+      start_cue_offset: startCueOffset,
+      format,
+    };
+    try { localStorage.setItem(mixerStorageKey, JSON.stringify(settings)); } catch { /* Keep editing if browser storage is unavailable. */ }
+  }, [mixerStorageKey, enabled, gains, muted, solo, startCueEnabled, startCueOffset, format]);
   const previewStems = STEMS.filter((stem) => enabled[stem] && !muted[stem] && (!solo || solo === stem));
   const previewBody = {
     stems: previewStems,
@@ -749,6 +832,40 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
     }
   }
 
+  async function exportProject() {
+    setError('');
+    setExportingProject(true);
+    const mixerSettings: ProjectSettings = {
+      tracks: Object.fromEntries(STEMS.map((stem) => [stem, { enabled: enabled[stem], gain: gains[stem], muted: Boolean(muted[stem]) }])),
+      solo,
+      start_cue_enabled: startCueEnabled,
+      start_cue_offset: startCueOffset,
+      format,
+    };
+    try {
+      const response = await fetch(`/api/jobs/${job.id}/project`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
+        body: JSON.stringify({ fine_tuning: fineTuning, sections: originalRanges, mixer_settings: mixerSettings }),
+      });
+      if (!response.ok) {
+        const detail = await response.json();
+        throw new Error(detail.detail ?? 'Project export failed.');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      const safeName = job.filename.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '') || 'audio-project';
+      link.download = `${safeName}.greeshmam.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Project export failed.');
+    } finally {
+      setExportingProject(false);
+    }
+  }
+
   return (
     <section className="mixer-section" aria-labelledby={titleId}>
       <audio
@@ -767,7 +884,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       />
       <div className="section-heading">
         <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
-        <span className="formats">PREVIEW · BALANCE · EXPORT</span>
+        <div className="mixer-project-actions"><span className="formats">PREVIEW · BALANCE · EXPORT</span><button className="project-export-button" type="button" disabled={exportingProject} onClick={() => void exportProject()}>{exportingProject ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}{exportingProject ? 'Preparing project…' : 'Export project'}</button></div>
       </div>
       <div className="mixer-list">
         {STEMS.map((stem, index) => (

@@ -66,6 +66,11 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .youtube-entry.is-uploading { opacity: .78; }
 .session-section { margin-top: 42px; }
 .session-heading { margin-bottom: 16px; }
+.session-tools, .mixer-project-actions { display: flex; align-items: center; gap: 12px; }
+.project-import-button, .project-export-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 10px; color: #dce8d7; border: 1px solid #40503b; border-radius: 3px; background: #1a241b; font: 10px var(--mono); cursor: pointer; }
+.project-import-button:hover:not(:disabled), .project-export-button:hover:not(:disabled) { color: var(--green); border-color: var(--green); background: #222e21; }
+.project-import-button:disabled, .project-export-button:disabled { opacity: .6; cursor: progress; }
+.mixer-project-actions { flex-wrap: wrap; justify-content: flex-end; }
 .session-count { color: var(--green); }
 .session-count span { color: #657268; }
 .workflow-item + .workflow-item { margin-top: 18px; }
@@ -209,6 +214,10 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
   .job-status { font-size: 8px; }
   .job-main { min-width: 130px; }
   .job-main h3 { overflow-wrap: anywhere; }
+  .session-tools { gap: 7px; }
+  .project-import-button { min-height: 32px; padding: 0 7px; font-size: 9px; }
+  .mixer-project-actions { gap: 7px; }
+  .mixer-project-actions .formats { display: none; }
   .queue-estimate, .process-progress { margin-left: 0; }
   .mixer-track { grid-template-columns: 19px 25px minmax(68px, 1fr) 32px 38px; gap: 8px; padding: 10px 7px; }
   .mixer-track-name { display: block; }
