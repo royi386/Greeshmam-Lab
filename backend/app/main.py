@@ -403,7 +403,9 @@ async def import_project(
             stems_path=str(stems_path_final),
             created_at=now,
             completed_at=now,
-            expires_at=now + timedelta(seconds=imported["remaining_seconds"]),
+            # Importing creates a fresh workflow, so give it the same retention
+            # window as a newly submitted job rather than inheriting archive age.
+            expires_at=now + timedelta(hours=settings.job_ttl_hours),
             updated_at=now,
         )
         db.add(job)

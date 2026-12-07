@@ -36,11 +36,11 @@ Compose uses StemDeck's floating `latest` image tag. It is configured CPU-only w
 - `GET /api/jobs/{job_id}/source` — token-protected original audio preview used by the fine-tuning timeline.
 - `POST /api/jobs/{job_id}/mix` — token-protected FFmpeg export of selected stems and gains as WAV, MP3, or FLAC.
 - `POST /api/jobs/{job_id}/project` — token-protected `.greeshmam.zip` export of the source, six stems, mixer settings, section ranges, and remaining retention time.
-- `POST /api/jobs/import` — validates and imports a project archive as a completed workflow with a new access token and the exported remaining retention time.
+- `POST /api/jobs/import` — validates and imports a project archive as a completed workflow with a new access token and a fresh 24-hour retention window.
 
 Anonymous job access uses a random capability token; only its SHA-256 digest is stored. The API enforces a 400 MiB and 10-minute limit, extension and FFprobe content validation, a per-client rate limit, one active processing job, and two waiting slots. Jobs run in FIFO order through one worker and one StemDeck instance. Audio files are addressed on disk by a generated UUID, not by the supplied filename.
 
-The portal keeps each accepted job and its access token in that browser's local storage until its server-side expiry. Reopening the portal in the same browser restores queued, processing, failed, and completed jobs. Completed workflows can be transferred between systems with **Export project** and **Import project**; the archive carries the original audio, six WAV stems, fine-tuning sections, mixer controls, and remaining retention time. Project archives are limited to 2 GiB by default (`MAX_PROJECT_BYTES`). When using an external reverse proxy, configure its request body limit and timeout to allow project archives of the desired size.
+The portal keeps each accepted job and its access token in that browser's local storage until its server-side expiry. Reopening the portal in the same browser restores queued, processing, failed, and completed jobs. Completed workflows can be transferred between systems with **Export project** and **Import project**; the archive carries the original audio, six WAV stems, fine-tuning sections, and mixer controls. Each imported project starts a fresh 24-hour retention window. Project archives are limited to 2 GiB by default (`MAX_PROJECT_BYTES`). When using an external reverse proxy, configure its request body limit and timeout to allow project archives of the desired size.
 
 ## Current limitation
 

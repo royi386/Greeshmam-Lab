@@ -75,7 +75,7 @@ def test_reset_job_expiry_requires_job_token(client):
     assert response.status_code == 404
 
 
-def test_project_export_and_import_preserve_audio_sections_and_remaining_time(client):
+def test_project_export_and_import_preserve_audio_sections_and_start_fresh_retention(client):
     test_client, _, settings = client
     settings.max_upload_bytes = 10 * 1024 * 1024
     settings.max_project_bytes = 10 * 1024 * 1024
@@ -134,7 +134,7 @@ def test_project_export_and_import_preserve_audio_sections_and_remaining_time(cl
     }
     imported_expiry = datetime.fromisoformat(project["expires_at"])
     remaining = (imported_expiry - utc_now()).total_seconds()
-    assert 7 * 60 * 60 + 29 * 60 < remaining < 7 * 60 * 60 + 30 * 60
+    assert settings.job_ttl_hours * 60 * 60 - 10 < remaining <= settings.job_ttl_hours * 60 * 60
     stem = test_client.get(
         f"/api/jobs/{project['id']}/stems/vocals.wav",
         headers={"X-Job-Token": project["access_token"]},
