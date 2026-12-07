@@ -26,6 +26,7 @@ type ProjectSettings = {
   start_cue_offset: number;
   format: string;
 };
+type TransferProgress = { stage: 'upload' | 'download' | 'processing'; loaded: number; total?: number; speed: number; label?: string };
 
 const MAX_FILE_BYTES = 400 * 1024 * 1024;
 const JOB_HISTORY_KEY = 'stemroom.jobs.v1';
@@ -70,6 +71,91 @@ function formatRemaining(expiresAt: string | undefined, now: number) {
   const seconds = remaining % 60;
   const time = [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':');
   return days > 0 ? `${days}d ${time}` : time;
+}
+
+function transferSpeed(bytesPerSecond: number) {
+  if (bytesPerSecond >= 1024 * 1024) return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bytesPerSecond >= 1024) return `${(bytesPerSecond / 1024).toFixed(0)} KB/s`;
+  return `${Math.round(bytesPerSecond)} B/s`;
+}
+
+function transferUpdate(stage: 'upload' | 'download', loaded: number, total: number | undefined, startedAt: number): TransferProgress {
+  const seconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
+  return { stage, loaded, total, speed: loaded / seconds };
+}
+
+function TransferIndicator({ progress }: { progress: TransferProgress }) {
+  const percent = progress.total && progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : null;
+  const label = progress.label ?? (progress.stage === 'upload' ? 'Uploading project' : progress.stage === 'download' ? 'Downloading file' : 'Checking and importing project');
+  return <div className={`transfer-progress${percent === null || progress.stage === 'processing' ? ' is-indeterminate' : ''}`} role="status" aria-live="polite">
+    <div className="transfer-progress-label"><span>{label}</span><span>{progress.stage === 'processing' ? 'Please wait…' : `${percent === null ? formatBytes(progress.loaded) : `${percent}%`} · ${transferSpeed(progress.speed)}`}</span></div>
+    <div className="transfer-progress-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} {...(percent === null || progress.stage === 'processing' ? {} : { 'aria-valuenow': percent })}>
+      <span style={percent === null || progress.stage === 'processing' ? undefined : { width: `${percent}%` }} />
+    </div>
+  </div>;
+}
+
+function uploadProjectFile(file: File, onProgress: (progress: TransferProgress) => void): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const startedAt = performance.now();
+    const form = new FormData();
+    form.append('file', file);
+    xhr.open('POST', '/api/jobs/import');
+    xhr.responseType = 'json';
+    xhr.upload.onprogress = (event) => onProgress(transferUpdate('upload', event.loaded, event.lengthComputable ? event.total : undefined, startedAt));
+    xhr.upload.onload = () => onProgress({ stage: 'processing', loaded: file.size, total: file.size, speed: 0 });
+    xhr.onload = () => {
+      const result = xhr.response as Record<string, unknown> | null;
+      if (xhr.status >= 200 && xhr.status < 300 && result) resolve(result);
+      else reject(new Error(typeof result?.detail === 'string' ? result.detail : `Project import failed (${xhr.status || 'network error'}).`));
+    };
+    xhr.onerror = () => reject(new Error('Project upload could not be completed.'));
+    xhr.onabort = () => reject(new Error('Project upload was cancelled.'));
+    xhr.send(form);
+  });
+}
+
+function postBlobWithProgress(
+  url: string,
+  token: string,
+  body: unknown,
+  downloadLabel: string,
+  onProgress: (progress: TransferProgress) => void,
+): Promise<{ blob: Blob; filename: string | null }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let lastProgressAt: number | null = null;
+    let lastLoaded = 0;
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('X-Job-Token', token);
+    xhr.responseType = 'blob';
+    xhr.onprogress = (event) => {
+      const now = performance.now();
+      const elapsed = lastProgressAt === null ? 0 : (now - lastProgressAt) / 1000;
+      const speed = elapsed > 0 ? (event.loaded - lastLoaded) / elapsed : 0;
+      lastProgressAt = now;
+      lastLoaded = event.loaded;
+      onProgress({ stage: 'download', loaded: event.loaded, total: event.lengthComputable ? event.total : undefined, speed, label: downloadLabel });
+    };
+    xhr.onload = async () => {
+      const blob = xhr.response as Blob;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ blob, filename: xhr.getResponseHeader('X-Export-Filename') });
+        return;
+      }
+      let message = `Export failed (${xhr.status || 'network error'}).`;
+      try {
+        const result = JSON.parse(await blob.text()) as { detail?: string };
+        if (result.detail) message = result.detail;
+      } catch { /* Keep the status-based error for non-JSON responses. */ }
+      reject(new Error(message));
+    };
+    xhr.onerror = () => reject(new Error('File download could not be completed.'));
+    xhr.onabort = () => reject(new Error('File download was cancelled.'));
+    xhr.send(JSON.stringify(body));
+  });
 }
 
 function defaultProjectSettings(): ProjectSettings {
@@ -123,6 +209,7 @@ export default function App() {
   const jobsRef = useRef<Job[]>(jobs);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [importProgress, setImportProgress] = useState<TransferProgress | null>(null);
   const [sourceMode, setSourceMode] = useState<'file' | 'youtube'>('youtube');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [error, setError] = useState('');
@@ -322,12 +409,9 @@ export default function App() {
     if (!file) return;
     setError('');
     setIsUploading(true);
-    const body = new FormData();
-    body.append('file', file);
+    setImportProgress({ stage: 'upload', loaded: 0, total: file.size, speed: 0 });
     try {
-      const response = await fetch('/api/jobs/import', { method: 'POST', body });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Project could not be imported.');
+      const result = await uploadProjectFile(file, setImportProgress);
       const projectSettings = result.project_settings as { fine_tuning: boolean; sections: SectionRange[]; mixer_settings: ProjectSettings };
       try {
         localStorage.setItem(`audio-portal:sections:${result.id}`, JSON.stringify({ ranges: projectSettings.sections, fineTuning: projectSettings.fine_tuning }));
@@ -342,6 +426,7 @@ export default function App() {
       setError(reason instanceof Error ? reason.message : 'Project could not be imported.');
     } finally {
       setIsUploading(false);
+      setImportProgress(null);
       if (projectInputRef.current) projectInputRef.current.value = '';
     }
   }
@@ -416,6 +501,7 @@ export default function App() {
           <div><p className="section-index">02 — HISTORY</p><h2 id="session-title">Your workflows</h2></div>
           <div className="session-tools"><input ref={projectInputRef} className="visually-hidden" type="file" accept=".zip,application/zip" onChange={(event) => void importProject(event.target.files?.[0])} /><button className="project-import-button" type="button" disabled={isUploading} onClick={() => projectInputRef.current?.click()}><Upload size={14} /> Import project</button><span className="session-count">{String(jobs.length).padStart(2, '0')} <span>· 24H</span></span></div>
         </div>
+        {importProgress && <TransferIndicator progress={importProgress} />}
         {jobs.length === 0 && !isUploading && (
           <div className="empty-session">
             <div className="empty-glyph"><Music2 size={20} /></div>
@@ -534,7 +620,9 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const [originalAudioError, setOriginalAudioError] = useState('');
   const [playhead, setPlayhead] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [mixTransfer, setMixTransfer] = useState<TransferProgress | null>(null);
   const [exportingProject, setExportingProject] = useState(false);
+  const [projectTransfer, setProjectTransfer] = useState<TransferProgress | null>(null);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mixAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -806,28 +894,22 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       return;
     }
     setExporting(true);
+    setMixTransfer({ stage: 'processing', loaded: 0, speed: 0, label: 'Preparing output file' });
     try {
-      const response = await fetch(`/api/jobs/${job.id}/mix`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
-        body: JSON.stringify({ stems: selected, gains: selected.map((stem) => gains[stem] / 100), format, original_ranges: fineTuning ? originalRanges : [], start_cue: startCueEnabled, start_cue_offset: startCueOffset }),
-      });
-      if (!response.ok) {
-        const detail = await response.json();
-        throw new Error(detail.detail ?? 'Mix export failed.');
-      }
-      const url = URL.createObjectURL(await response.blob());
+      const { blob, filename } = await postBlobWithProgress(`/api/jobs/${job.id}/mix`, job.access_token, { stems: selected, gains: selected.map((stem) => gains[stem] / 100), format, original_ranges: fineTuning ? originalRanges : [], start_cue: startCueEnabled, start_cue_offset: startCueOffset }, 'Downloading output file', setMixTransfer);
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       const sourceName = job.source_type === 'upload' ? job.filename.replace(/\.[^.]+$/, '') : job.filename;
       const safeSourceName = sourceName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '') || 'audio';
-      link.download = response.headers.get('X-Export-Filename') || `${safeSourceName} Mix.${format}`;
+      link.download = filename || `${safeSourceName} Mix.${format}`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Mix export failed.');
     } finally {
       setExporting(false);
+      setMixTransfer(null);
       onExport();
     }
   }
@@ -835,6 +917,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   async function exportProject() {
     setError('');
     setExportingProject(true);
+    setProjectTransfer({ stage: 'processing', loaded: 0, speed: 0, label: 'Preparing project archive' });
     const mixerSettings: ProjectSettings = {
       tracks: Object.fromEntries(STEMS.map((stem) => [stem, { enabled: enabled[stem], gain: gains[stem], muted: Boolean(muted[stem]) }])),
       solo,
@@ -843,16 +926,8 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       format,
     };
     try {
-      const response = await fetch(`/api/jobs/${job.id}/project`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
-        body: JSON.stringify({ fine_tuning: fineTuning, sections: originalRanges, mixer_settings: mixerSettings }),
-      });
-      if (!response.ok) {
-        const detail = await response.json();
-        throw new Error(detail.detail ?? 'Project export failed.');
-      }
-      const url = URL.createObjectURL(await response.blob());
+      const { blob } = await postBlobWithProgress(`/api/jobs/${job.id}/project`, job.access_token, { fine_tuning: fineTuning, sections: originalRanges, mixer_settings: mixerSettings }, 'Downloading project archive', setProjectTransfer);
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       const safeName = job.filename.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '') || 'audio-project';
@@ -863,6 +938,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       setError(reason instanceof Error ? reason.message : 'Project export failed.');
     } finally {
       setExportingProject(false);
+      setProjectTransfer(null);
     }
   }
 
@@ -886,6 +962,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
         <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
         <div className="mixer-project-actions"><span className="formats">PREVIEW · BALANCE · EXPORT</span><button className="project-export-button" type="button" disabled={exportingProject} onClick={() => void exportProject()}>{exportingProject ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}{exportingProject ? 'Preparing project…' : 'Export project'}</button></div>
       </div>
+      {projectTransfer && <TransferIndicator progress={projectTransfer} />}
       <div className="mixer-list">
         {STEMS.map((stem, index) => (
           <div className={`mixer-track${enabled[stem] ? '' : ' is-disabled'}`} key={stem}>
@@ -934,6 +1011,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
         <button className="export-button" type="button" disabled={exporting || renderingPreview} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
+      {mixTransfer && <TransferIndicator progress={mixTransfer} />}
       {isCurrentMixPreview && mixDuration > 0 && <div className="mix-playback-progress">
         <span>{formatAudioTime(mixPlayhead)}</span>
         <input

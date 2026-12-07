@@ -71,6 +71,13 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .project-import-button:hover:not(:disabled), .project-export-button:hover:not(:disabled) { color: var(--green); border-color: var(--green); background: #222e21; }
 .project-import-button:disabled, .project-export-button:disabled { opacity: .6; cursor: progress; }
 .mixer-project-actions { flex-wrap: wrap; justify-content: flex-end; }
+.transfer-progress { display: grid; gap: 6px; width: 100%; margin: 4px 0 12px; color: #aebaae; font: 10px var(--mono); }
+.transfer-progress-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px 12px; }
+.transfer-progress-label span:last-child { color: var(--green); }
+.transfer-progress-track { position: relative; height: 6px; overflow: hidden; border: 1px solid #40503b; border-radius: 4px; background: #111713; }
+.transfer-progress-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #82b849, var(--green)); transition: width 120ms linear; }
+.transfer-progress.is-indeterminate .transfer-progress-track span { width: 35%; animation: transfer-progress-sweep 1.2s ease-in-out infinite alternate; }
+@keyframes transfer-progress-sweep { from { transform: translateX(0); } to { transform: translateX(185%); } }
 .session-count { color: var(--green); }
 .session-count span { color: #657268; }
 .workflow-item + .workflow-item { margin-top: 18px; }
