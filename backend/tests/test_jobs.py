@@ -3,7 +3,7 @@ import io
 import math
 import subprocess
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import wave
@@ -35,7 +35,7 @@ def test_portal_counters_persist_after_expired_job_cleanup(client):
     export_id = str(uuid.uuid4())
     session = get_session_factory()()
     job = session.get(AudioJob, job_id)
-    job.created_at = utc_now() - timedelta(hours=25)
+    job.expires_at = utc_now() - timedelta(hours=1)
     session.add(ExportRecord(id=export_id, job_id=job_id))
     session.commit()
     session.close()
@@ -48,6 +48,30 @@ def test_portal_counters_persist_after_expired_job_cleanup(client):
     assert session.get(ConversionRecord, job_id) is not None
     assert session.get(ExportRecord, export_id) is not None
     session.close()
+
+
+def test_reset_job_expiry_extends_workflow_by_24_hours(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+
+    response = test_client.post(
+        f"/api/jobs/{job_id}/reset-expiry",
+        headers={"X-Job-Token": token},
+    )
+
+    assert response.status_code == 200
+    expires_at = datetime.fromisoformat(response.json()["expires_at"])
+    remaining_seconds = (expires_at - utc_now()).total_seconds()
+    assert 23 * 60 * 60 < remaining_seconds <= 24 * 60 * 60
+
+
+def test_reset_job_expiry_requires_job_token(client):
+    test_client, _, settings = client
+    job_id, _ = create_completed_job(settings)
+
+    response = test_client.post(f"/api/jobs/{job_id}/reset-expiry")
+
+    assert response.status_code == 404
 
 
 def test_upload_creates_token_gated_job(client, monkeypatch):
