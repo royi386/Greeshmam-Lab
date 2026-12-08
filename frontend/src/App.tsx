@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, RotateCcw, Smartphone, Upload, Volume2, X } from 'lucide-react';
 
 type Job = {
@@ -49,9 +50,7 @@ function formatDuration(seconds: number) {
 }
 
 function formatAudioTime(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  const remainder = (seconds % 60).toFixed(1).padStart(4, '0');
-  return `${minutes}:${remainder}`;
+  return `${Math.max(0, seconds).toFixed(1)}s`;
 }
 
 function formatEta(seconds: number | null | undefined) {
@@ -569,7 +568,7 @@ export default function App() {
 
 function SectionTimeInput({ label, value, max, disabled, onChange }: { label: string; value: number; max: number; disabled: boolean; onChange: (value: number) => void }) {
   const adjust = (delta: number) => onChange(Math.min(max, Math.max(0, Math.round((value + delta) * 10) / 10)));
-  return <label className="section-time-control">{label}<span className="section-time-input">
+  return <label className="section-time-control">{label} (SEC)<span className="section-time-input">
     <input type="number" min="0" max={max} step="0.1" value={value} disabled={disabled} onChange={(event) => onChange(Math.min(max, Math.max(0, Number(event.target.value))))} />
     <span className="section-time-buttons">
       <button type="button" aria-label={`Decrease ${label.toLowerCase()} by 0.1 seconds`} disabled={disabled || value <= 0} onClick={() => adjust(-0.1)}>−</button>
@@ -1106,7 +1105,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
         {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}
-        {originalRanges.map((range, index) => <div className="fine-tune-range" key={index}>
+        {originalRanges.map((range, index) => <div className={`fine-tune-range${playhead >= range.start && playhead < range.end ? ' is-playing' : ''}`} key={index}>
           <SectionTimeInput label="START" value={range.start} max={songDuration} disabled={renderingPreview} onChange={(value) => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: value } : item))} />
           <button className="mark-time-button" type="button" disabled={!originalAudioUrl || renderingPreview} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, start: clampTime(Math.round(playhead * 10) / 10) } : item))}>Set start here</button>
           <SectionTimeInput label="END" value={range.end} max={songDuration} disabled={renderingPreview} onChange={(value) => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: value } : item))} />
@@ -1118,6 +1117,10 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
           return [...current, { start, end: Math.min(start + 60, songDuration) }];
         })}><Plus size={14} /> Add section</button>
       </div>}
+      {fineTuning && originalAudioUrl && createPortal(<div className="floating-playback-time" role="status" aria-live="off">
+        <span>{originalPlaying ? 'PLAYING' : 'PLAYHEAD'}</span>
+        <strong>{formatAudioTime(playhead)}</strong>
+      </div>, document.body)}
       {error && <div className="feedback error" role="alert"><X size={16} />{error}</div>}
     </section>
   );
