@@ -577,6 +577,13 @@ function SectionTimeInput({ label, value, min = 0, max, disabled, onChange }: { 
   </span></label>;
 }
 
+function PlaybackGapIndicator({ time, start, end }: { time: number; start: number; end: number }) {
+  const progress = end > start ? Math.min(100, Math.max(0, ((time - start) / (end - start)) * 100)) : 0;
+  return <div className="playback-gap-indicator" role="status" aria-label={`Playback at ${formatAudioTime(time)}, outside selected sections`}>
+    <span className="playback-gap-track" aria-hidden="true"><span style={{ width: `${progress}%` }} /></span>
+  </div>;
+}
+
 function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const titleId = `mixer-title-${job.id}`;
   const rangeStorageKey = `audio-portal:sections:${job.id}`;
@@ -1107,6 +1114,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
         {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}
+        {originalRanges.length > 0 && playhead < originalRanges[0].start && <PlaybackGapIndicator time={playhead} start={0} end={originalRanges[0].start} />}
         {originalRanges.length === 1 && <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 50 || songDuration <= 0} onClick={() => setOriginalRanges((current) => [{ start: 0, end: Math.min(songDuration, Math.max(0.1, Math.min(60, current[0]?.start ?? songDuration))) }, ...current])}><Plus size={14} /> Add section above</button>}
         {originalRanges.map((range, index) => <Fragment key={`${range.start}-${range.end}-${index}`}>
           <div className={`fine-tune-range${playhead >= range.start && playhead < range.end ? ' is-playing' : ''}`}>
@@ -1116,9 +1124,11 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
           <button className="mark-time-button" type="button" aria-label={`Set section ${index + 1} end to current playback time`} disabled={!originalAudioUrl || renderingPreview} onClick={() => setOriginalRanges((current) => current.map((item, row) => row === index ? { ...item, end: Math.max(item.start, clampTime(Math.round(playhead * 10) / 10)) } : item))}>Set end here</button>
           <button className="text-toggle" type="button" disabled={renderingPreview} aria-label={`Remove section ${index + 1}`} onClick={() => { setDeletedRange({ range, index }); setOriginalRanges((current) => current.filter((_, row) => row !== index)); }}>REMOVE</button>
           </div>
+          {index < originalRanges.length - 1 && range.end < originalRanges[index + 1].start && playhead >= range.end && playhead < originalRanges[index + 1].start && <PlaybackGapIndicator time={playhead} start={range.end} end={originalRanges[index + 1].start} />}
           {showSectionInsertions && index < originalRanges.length - 1 && <button className="add-range-button insert-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 50 || range.end >= songDuration} onClick={() => setOriginalRanges((current) => { const start = current[index].end; return [...current.slice(0, index + 1), { start, end: Math.min(start + 60, songDuration) }, ...current.slice(index + 1)]; })}><Plus size={14} /> Add section here</button>}
         </Fragment>)}
-        {deletedRange && <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 50} onClick={() => { setOriginalRanges((current) => [...current.slice(0, deletedRange.index), deletedRange.range, ...current.slice(deletedRange.index)]); setDeletedRange(null); }}>Undo delete section</button>}
+        {originalRanges.length > 0 && playhead >= originalRanges[originalRanges.length - 1].end && playhead <= songDuration && originalRanges[originalRanges.length - 1].end < songDuration && <PlaybackGapIndicator time={playhead} start={originalRanges[originalRanges.length - 1].end} end={songDuration} />}
+        {deletedRange && <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 50} onClick={() => { const restored = deletedRange; setDeletedRange(null); setOriginalRanges((current) => [...current.slice(0, restored.index), restored.range, ...current.slice(restored.index)]); }}>Undo delete section</button>}
         {originalRanges.length > 1 && <button className="add-range-button" type="button" aria-expanded={showSectionInsertions} disabled={renderingPreview} onClick={() => setShowSectionInsertions((visible) => !visible)}><Plus size={14} /> {showSectionInsertions ? 'Hide section insertion points' : 'Add section between sections'}</button>}
         <button className="add-range-button" type="button" disabled={renderingPreview || originalRanges.length >= 50 || (originalRanges.at(-1)?.end ?? 0) >= songDuration} onClick={() => setOriginalRanges((current) => {
           const start = current.at(-1)?.end ?? 0;
