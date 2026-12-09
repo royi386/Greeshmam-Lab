@@ -31,11 +31,13 @@ from app.estimates import queue_timing
 from app.models import AudioJob, ConversionRecord, ExportRecord, utc_now
 from app.queue import enqueue
 from app.projects import ProjectArchiveError, build_project_archive, extract_project_archive
+from app.preview_audio import PreviewAudioError, create_preview_audio
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("audio_portal")
 STEM_NAMES = ("vocals", "drums", "bass", "guitar", "piano", "other")
+PREVIEW_GENERATION_LOCK = asyncio.Lock()
 
 
 async def measure_average_volume(command: list[str]) -> float | None:
@@ -601,6 +603,61 @@ async def get_job_source(
         raise HTTPException(status_code=404, detail="Original audio is unavailable.")
     media_type = "audio/wav" if path.suffix.lower() == ".wav" else mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return FileResponse(path, media_type=media_type)
+
+
+@app.get("/api/jobs/{job_id}/previews/{name}.mp3")
+async def get_job_preview(
+    job_id: str,
+    name: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    token = request.headers.get("x-job-token", "")
+    job = require_job(job_id, token, db)
+    if job.status != "completed" or not job.stems_path or name not in {"original", *STEM_NAMES}:
+        raise HTTPException(status_code=404, detail="Preview audio is unavailable.")
+
+    settings = get_settings()
+    stems_root = Path(job.stems_path).resolve()
+    if not stems_root.is_relative_to((settings.data_root / "stems").resolve()):
+        raise HTTPException(status_code=404, detail="Preview audio is unavailable.")
+    if name == "original":
+        if not job.storage_path and job.source_url:
+            source = settings.data_root / "extracted" / job.id / "original.mp3"
+            try:
+                await run_in_threadpool(download_youtube_audio, job.source_url, source, settings.max_duration_seconds)
+            except YoutubeAudioError as error:
+                raise HTTPException(status_code=502, detail="Could not retrieve the original audio preview.") from error
+            job.storage_path = str(source)
+            db.commit()
+        if not job.storage_path:
+            raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+        source_path = Path(job.storage_path).resolve()
+        allowed_roots = [(settings.data_root / "uploads").resolve(), (settings.data_root / "extracted").resolve()]
+        if not any(source_path.is_relative_to(root) for root in allowed_roots) or not source_path.is_file():
+            raise HTTPException(status_code=404, detail="Original audio is unavailable.")
+    else:
+        source_path = (stems_root / f"{name}.wav").resolve()
+        if not source_path.is_relative_to(stems_root) or not source_path.is_file():
+            raise HTTPException(status_code=404, detail="Preview audio is unavailable.")
+
+    preview_path = (stems_root / f"preview-{name}.mp3").resolve()
+    if not preview_path.is_relative_to(stems_root):
+        raise HTTPException(status_code=404, detail="Preview audio is unavailable.")
+    if not preview_path.is_file():
+        async with PREVIEW_GENERATION_LOCK:
+            if not preview_path.is_file():
+                try:
+                    await run_in_threadpool(create_preview_audio, source_path, preview_path)
+                except PreviewAudioError as error:
+                    logger.warning("Could not prepare %s preview for job %s: %s", name, job_id, error)
+                    raise HTTPException(status_code=503, detail="Could not prepare browser preview audio.") from error
+    return FileResponse(
+        preview_path,
+        media_type="audio/mpeg",
+        filename=f"{name}-preview.mp3",
+        headers={"Cache-Control": "private, max-age=86400", "Vary": "X-Job-Token"},
+    )
 
 
 @app.post("/api/jobs/{job_id}/mix")

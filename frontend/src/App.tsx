@@ -621,7 +621,6 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const [deletedRange, setDeletedRange] = useState<{ range: { start: number; end: number }; index: number } | null>(null);
   const [showSectionInsertions, setShowSectionInsertions] = useState(false);
   const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
-  const [mixPreviewUrl, setMixPreviewUrl] = useState<string | null>(null);
   const [mixPreviewSignature, setMixPreviewSignature] = useState('');
   const [previewOriginal, setPreviewOriginal] = useState(false);
   const [renderingPreview, setRenderingPreview] = useState(false);
@@ -639,11 +638,16 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   const startCueAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRequestRef = useRef(0);
   const cuePlaybackBypassRef = useRef(false);
-  const mixPreviewUrlRef = useRef<string | null>(null);
-  const mixPreviewSignatureRef = useRef('');
-  const audioUrlRef = useRef<string | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const previewUrlsRef = useRef(new Map<string, string>());
+  const previewFetchesRef = useRef(new Map<string, Promise<string>>());
+  const previewPlayersRef = useRef(new Map<string, HTMLAudioElement>());
+  const previewGainsRef = useRef(new Map<string, GainNode>());
+  const activePreviewModeRef = useRef<'mix' | 'edited' | 'original' | 'stem' | null>(null);
+  const activePreviewMasterRef = useRef<string | null>(null);
+  const previewGainSyncIntervalRef = useRef<number | null>(null);
+  const previewConfigurationRef = useRef({ enabled, gains, muted, solo, fineTuning, originalRanges, previewOriginal });
+  previewConfigurationRef.current = { enabled, gains, muted, solo, fineTuning, originalRanges, previewOriginal };
 
   useEffect(() => {
     try { localStorage.setItem(rangeStorageKey, JSON.stringify({ ranges: originalRanges, fineTuning })); } catch { /* Keep editing if browser storage is unavailable. */ }
@@ -666,15 +670,9 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
     original_ranges: fineTuning ? originalRanges : [],
   };
   const previewSignature = JSON.stringify(previewBody);
-  const previewSignatureRef = useRef(previewSignature);
-  const previewOriginalRef = useRef(previewOriginal);
-  previewSignatureRef.current = previewSignature;
-  previewOriginalRef.current = previewOriginal;
-  const isCurrentMixPreview = Boolean(mixPreviewUrl && mixPreviewSignature === previewSignature);
+  const isCurrentMixPreview = Boolean(mixPreviewSignature && mixPreviewSignature === previewSignature);
   const needsEditedPreview = fineTuning && !previewOriginal && originalRanges.length > 0;
-  const previewAudioUrl = needsEditedPreview
-    ? (isCurrentMixPreview ? mixPreviewUrl : undefined)
-    : originalAudioUrl;
+  const previewAudioUrl = originalAudioUrl;
 
   useEffect(() => {
     const cue = new Audio('/start.mp3');
@@ -693,12 +691,11 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   }, []);
 
   useEffect(() => () => {
-    audioRef.current?.pause();
-    mixAudioRef.current?.pause();
+    if (previewGainSyncIntervalRef.current !== null) window.clearInterval(previewGainSyncIntervalRef.current);
+    for (const player of previewPlayersRef.current.values()) player.pause();
     originalAudioRef.current?.pause();
     void audioContextRef.current?.close();
-    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
-    if (mixPreviewUrlRef.current) URL.revokeObjectURL(mixPreviewUrlRef.current);
+    for (const url of previewUrlsRef.current.values()) URL.revokeObjectURL(url);
   }, []);
 
   function cancelStartCue() {
@@ -749,30 +746,26 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
   }
 
   useEffect(() => {
-    if (mixPreviewUrl && mixPreviewSignature !== previewSignature) {
-      originalAudioRef.current?.pause();
-      mixAudioRef.current?.pause();
-    }
-  }, [mixPreviewUrl, mixPreviewSignature, previewSignature]);
+    if (mixPreviewSignature && mixPreviewSignature !== previewSignature && activePreviewModeRef.current) stopBrowserPreview();
+  }, [mixPreviewSignature, previewSignature]);
 
   useEffect(() => {
     if (!fineTuning) return;
     let cancelled = false;
-    let objectUrl: string | null = null;
     setOriginalAudioError('');
     setLoadingOriginalAudio(true);
-    void fetch(`/api/jobs/${job.id}/source`, { headers: { 'X-Job-Token': job.access_token } })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Original audio preview is unavailable.');
-        objectUrl = URL.createObjectURL(await response.blob());
-        if (cancelled) URL.revokeObjectURL(objectUrl);
-        else {
-          setOriginalAudioUrl(objectUrl);
-          setPlayhead(0);
+    void loadPreviewUrl('original')
+      .then((url) => {
+        if (cancelled) return;
+        setOriginalAudioUrl(url);
+        if (originalAudioRef.current && originalAudioRef.current.src !== url) {
+          originalAudioRef.current.src = url;
+          originalAudioRef.current.load();
         }
+        setPlayhead(0);
       })
-      .catch((reason) => {
-        if (!cancelled) setOriginalAudioError(reason instanceof Error ? reason.message : 'Original audio preview is unavailable.');
+      .catch(() => {
+        if (!cancelled) setOriginalAudioError('Original audio preview is unavailable.');
       })
       .finally(() => {
         if (!cancelled) setLoadingOriginalAudio(false);
@@ -780,43 +773,156 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
     return () => {
       cancelled = true;
       originalAudioRef.current?.pause();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [fineTuning, job.id, job.access_token]);
 
+  async function loadPreviewUrl(name: string): Promise<string> {
+    const cached = previewUrlsRef.current.get(name);
+    if (cached) return cached;
+    const pending = previewFetchesRef.current.get(name);
+    if (pending) return pending;
+    const request = (async () => {
+      const response = await fetch(`/api/jobs/${job.id}/previews/${name}.mp3`, {
+        headers: { 'X-Job-Token': job.access_token },
+        cache: 'force-cache',
+      });
+      if (!response.ok) throw new Error(`${name === 'original' ? 'Original audio' : 'Stem'} preview is unavailable.`);
+      const url = URL.createObjectURL(await response.blob());
+      previewUrlsRef.current.set(name, url);
+      return url;
+    })();
+    previewFetchesRef.current.set(name, request);
+    try { return await request; }
+    finally { previewFetchesRef.current.delete(name); }
+  }
+
+  async function getPreviewPlayer(name: string): Promise<HTMLAudioElement> {
+    const cached = previewPlayersRef.current.get(name);
+    if (cached) return cached;
+    const url = await loadPreviewUrl(name);
+    const player = name === 'original' ? originalAudioRef.current : new Audio();
+    if (!player) throw new Error('The original preview player is unavailable.');
+    player.preload = 'auto';
+    player.volume = 1;
+    player.muted = false;
+    if (player.src !== url) {
+      player.src = url;
+      player.load();
+    }
+    const context = audioContextRef.current ?? new AudioContext();
+    audioContextRef.current = context;
+    const source = context.createMediaElementSource(player);
+    const gainNode = context.createGain();
+    source.connect(gainNode).connect(context.destination);
+    previewPlayersRef.current.set(name, player);
+    previewGainsRef.current.set(name, gainNode);
+    player.addEventListener('timeupdate', () => {
+      if (activePreviewMasterRef.current !== name) return;
+      const time = player.currentTime;
+      const mode = activePreviewModeRef.current;
+      if (mode === 'mix') setMixPlayhead(time);
+      if (mode === 'mix' || mode === 'edited' || mode === 'original') setPlayhead(time);
+      syncPreviewGains(time);
+    });
+    player.addEventListener('ended', () => {
+      if (activePreviewMasterRef.current === name) stopBrowserPreview();
+    });
+    return player;
+  }
+
+  function syncPreviewGains(time?: number) {
+    const config = previewConfigurationRef.current;
+    const mode = activePreviewModeRef.current;
+    if (!mode) return;
+    const master = activePreviewMasterRef.current;
+    const currentTime = time ?? (master ? previewPlayersRef.current.get(master)?.currentTime : 0) ?? 0;
+    const inOriginalRange = config.fineTuning && config.originalRanges.some((range) => currentTime >= range.start && currentTime < range.end);
+    const originalIsActive = mode === 'original' || ((mode === 'mix' || mode === 'edited') && (config.previewOriginal || inOriginalRange));
+    const context = audioContextRef.current;
+    if (!context) return;
+    for (const [name, node] of previewGainsRef.current) {
+      let targetGain = 0;
+      if (name === 'original') {
+        targetGain = originalIsActive ? 1 : 0;
+      } else if (mode === 'stem') {
+        targetGain = name === master ? (config.muted[name] ? 0 : config.gains[name] / 100) : 0;
+      } else {
+        const selected = config.enabled[name] && !config.muted[name] && (!config.solo || config.solo === name);
+        targetGain = !originalIsActive && selected ? config.gains[name] / 100 : 0;
+      }
+      node.gain.setTargetAtTime(targetGain, context.currentTime, 0.008);
+    }
+  }
+
+  function stopBrowserPreview() {
+    if (previewGainSyncIntervalRef.current !== null) {
+      window.clearInterval(previewGainSyncIntervalRef.current);
+      previewGainSyncIntervalRef.current = null;
+    }
+    playbackRequestRef.current += 1;
+    startCueAudioRef.current?.pause();
+    setCueStarting(false);
+    activePreviewModeRef.current = null;
+    activePreviewMasterRef.current = null;
+    for (const player of previewPlayersRef.current.values()) player.pause();
+    const originalGain = previewGainsRef.current.get('original');
+    if (originalGain && audioContextRef.current) originalGain.gain.setTargetAtTime(1, audioContextRef.current.currentTime, 0.008);
+    setMixPlaying(false);
+    setOriginalPlaying(false);
+    setPlaying(null);
+  }
+
+  function seekBrowserPreview(time: number) {
+    for (const player of previewPlayersRef.current.values()) {
+      try { player.currentTime = time; } catch { /* The media element may not have loaded metadata yet. */ }
+    }
+    setPlayhead(time);
+    setMixPlayhead(time);
+    syncPreviewGains(time);
+  }
+
+  async function waitForPreviewAudio(player: HTMLAudioElement) {
+    if (player.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => finish(new Error('Preview audio took too long to load.')), 30000);
+      const finish = (error?: Error) => {
+        window.clearTimeout(timer);
+        player.removeEventListener('canplay', ready);
+        player.removeEventListener('error', failed);
+        if (error) reject(error);
+        else resolve();
+      };
+      const ready = () => finish();
+      const failed = () => finish(new Error('Preview audio could not be decoded by this browser.'));
+      player.addEventListener('canplay', ready, { once: true });
+      player.addEventListener('error', failed, { once: true });
+    });
+  }
+
   async function preview(stem: string) {
     setError('');
-    if (cueStarting) cancelStartCue();
-    if (playing === stem && audioRef.current) {
-      audioRef.current.pause();
-      setPlaying(null);
+    if (activePreviewModeRef.current === 'stem' && activePreviewMasterRef.current === stem) {
+      stopBrowserPreview();
       return;
     }
-    audioRef.current?.pause();
-    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    if (cueStarting) cancelStartCue();
+    stopBrowserPreview();
     setPreviewing(stem);
     try {
-      const response = await fetch(`/api/jobs/${job.id}/stems/${stem}.wav`, {
-        headers: { 'X-Job-Token': job.access_token },
-      });
-      if (!response.ok) throw new Error('Stem preview is unavailable.');
-      const url = URL.createObjectURL(await response.blob());
-      audioUrlRef.current = url;
-      const audio = new Audio(url);
-      audio.muted = Boolean(muted[stem]);
       const context = audioContextRef.current ?? new AudioContext();
       audioContextRef.current = context;
       await context.resume();
-      const source = context.createMediaElementSource(audio);
-      const gainNode = context.createGain();
-      gainNode.gain.value = gains[stem] / 100;
-      source.connect(gainNode).connect(context.destination);
-      gainNodeRef.current = gainNode;
-      audioRef.current = audio;
-      audio.onended = () => setPlaying(null);
-      await playWithStartCue(audio);
+      const player = await getPreviewPlayer(stem);
+      await waitForPreviewAudio(player);
+      player.currentTime = 0;
+      activePreviewModeRef.current = 'stem';
+      activePreviewMasterRef.current = stem;
+      audioRef.current = player;
+      syncPreviewGains(0);
+      await playWithStartCue(player);
       setPlaying(stem);
     } catch (reason) {
+      stopBrowserPreview();
       setError(reason instanceof Error ? reason.message : 'Stem preview is unavailable.');
     } finally {
       setPreviewing(null);
@@ -825,75 +931,76 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
 
   function changeGain(stem: string, value: number) {
     setGains((current) => ({ ...current, [stem]: value }));
-    if (playing === stem && gainNodeRef.current) gainNodeRef.current.gain.value = value / 100;
+    if (playing === stem) {
+      const node = previewGainsRef.current.get(stem);
+      if (node && audioContextRef.current) node.gain.setTargetAtTime(value / 100, audioContextRef.current.currentTime, 0.008);
+    }
+    syncPreviewGains();
   }
 
-  async function prepareMixedPreview(audio: HTMLAudioElement) {
-    if (isCurrentMixPreview && mixPreviewUrl) {
-      try {
-        if (audio.src !== mixPreviewUrl) {
-          await new Promise<void>((resolve, reject) => {
-            const ready = () => resolve();
-            const failed = () => reject(new Error('Rendered mix preview could not be played.'));
-            audio.addEventListener('loadedmetadata', ready, { once: true });
-            audio.addEventListener('error', failed, { once: true });
-            audio.src = mixPreviewUrl;
-            audio.load();
-          });
-        }
-        await playWithStartCue(audio);
-      }
-      catch (reason) { setError(reason instanceof Error ? reason.message : 'Rendered mix preview could not be played.'); }
+  async function prepareMixedPreview(editedMode = false) {
+    if (renderingPreview) return;
+    if (previewOriginal && !editedMode) return;
+    const nextMode = editedMode ? 'edited' : 'mix';
+    if (activePreviewModeRef.current === nextMode && (mixPlaying || originalPlaying)) {
+      stopBrowserPreview();
       return;
     }
-    if (previewOriginal || renderingPreview) return;
     if (previewStems.length === 0) {
-      audio.pause();
-      setError('Enable at least one track to preview the edited mix.');
+      setError('Enable at least one track to preview the mix.');
       return;
     }
-
-    const seekTo = needsEditedPreview ? audio.currentTime : 0;
-    audio.pause();
-    setRenderingPreview(true);
+    if (editedMode && !fineTuning) return;
     setError('');
+    setRenderingPreview(true);
     try {
-      const response = await fetch(`/api/jobs/${job.id}/mix`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Job-Token': job.access_token },
-        body: JSON.stringify(previewBody),
-      });
-      if (!response.ok) {
-        const detail = await response.json();
-        throw new Error(detail.detail ?? 'Mix preview could not be rendered.');
+      const context = audioContextRef.current ?? new AudioContext();
+      audioContextRef.current = context;
+      await context.resume();
+      const names = [...previewStems, ...(fineTuning ? ['original'] : [])];
+      if (editedMode && !names.includes('original')) names.push('original');
+      const players = await Promise.all(names.map((name) => getPreviewPlayer(name)));
+      await Promise.all(players.map(waitForPreviewAudio));
+      const startTime = editedMode ? playhead : nextMode === 'mix' && isCurrentMixPreview ? mixPlayhead : 0;
+      for (const player of players) {
+        player.pause();
+        if (Math.abs(player.currentTime - startTime) > 0.05) player.currentTime = startTime;
       }
-      const url = URL.createObjectURL(await response.blob());
-      if (previewSignatureRef.current !== previewSignature || previewOriginalRef.current) {
-        URL.revokeObjectURL(url);
-        return;
-      }
-      if (mixPreviewUrlRef.current) URL.revokeObjectURL(mixPreviewUrlRef.current);
-      mixPreviewUrlRef.current = url;
-      mixPreviewSignatureRef.current = previewSignature;
-      setMixPreviewUrl(url);
+      const masterName = nextMode === 'edited' ? 'original' : previewStems[0];
+      const master = previewPlayersRef.current.get(masterName);
+      if (!master) throw new Error('Could not start the browser mix preview.');
+      activePreviewModeRef.current = nextMode;
+      activePreviewMasterRef.current = masterName;
+      mixAudioRef.current = master;
+      if (previewGainSyncIntervalRef.current !== null) window.clearInterval(previewGainSyncIntervalRef.current);
+      previewGainSyncIntervalRef.current = window.setInterval(() => {
+        const activeMaster = activePreviewMasterRef.current;
+        const activePlayer = activeMaster ? previewPlayersRef.current.get(activeMaster) : null;
+        if (activePlayer) syncPreviewGains(activePlayer.currentTime);
+      }, 40);
       setMixPreviewSignature(previewSignature);
-      await new Promise<void>((resolve, reject) => {
-        const ready = () => resolve();
-        const failed = () => reject(new Error('Rendered mix preview could not be played.'));
-        audio.addEventListener('loadedmetadata', ready, { once: true });
-        audio.addEventListener('error', failed, { once: true });
-        audio.src = url;
-        audio.load();
-        if (audio.readyState >= 1) resolve();
-      });
-      audio.currentTime = Math.min(seekTo, Math.max(0, audio.duration - 0.05));
-      await playWithStartCue(audio);
+      setMixDuration(songDuration);
+      setMixPlayhead(startTime);
+      setPlayhead(startTime);
+      syncPreviewGains(startTime);
+      const others = players.filter((player) => player !== master);
+      await playWithStartCue(master);
+      cuePlaybackBypassRef.current = true;
+      try { await Promise.all(others.map((player) => player.play())); }
+      finally { cuePlaybackBypassRef.current = false; }
+      setMixPlaying(nextMode === 'mix');
+      setOriginalPlaying(nextMode === 'edited');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Mix preview could not be rendered.');
+      stopBrowserPreview();
+      setError(reason instanceof Error ? reason.message : 'Browser mix preview could not be played.');
     } finally {
       setRenderingPreview(false);
     }
   }
+
+  useEffect(() => {
+    if (activePreviewModeRef.current) syncPreviewGains();
+  }, [enabled, gains, muted, solo, fineTuning, originalRanges, previewOriginal]);
 
   async function exportMix() {
     setError('');
@@ -953,20 +1060,6 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
 
   return (
     <section className="mixer-section" aria-labelledby={titleId}>
-      <audio
-        ref={mixAudioRef}
-        preload="none"
-        hidden
-        onPlay={() => setMixPlaying(true)}
-        onPause={() => setMixPlaying(false)}
-        onEnded={() => setMixPlaying(false)}
-        onLoadedMetadata={(event) => {
-          const duration = event.currentTarget.duration;
-          if (Number.isFinite(duration)) setMixDuration(duration);
-          setMixPlayhead(event.currentTarget.currentTime);
-        }}
-        onTimeUpdate={(event) => setMixPlayhead(event.currentTarget.currentTime)}
-      />
       <div className="section-heading">
         <div><p className="section-index">03 — MIX</p><h2 id={titleId}>Six stems</h2></div>
         <div className="mixer-project-actions"><span className="formats">PREVIEW · BALANCE · EXPORT</span><button className="project-export-button" type="button" disabled={exportingProject} onClick={() => void exportProject()}>{exportingProject ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}{exportingProject ? 'Preparing project…' : 'Export project'}</button></div>
@@ -1014,9 +1107,9 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
         <p>Selected tracks retain their original timing.</p>
         <button className="export-button" type="button" aria-pressed={mixPlaying} disabled={renderingPreview || exporting || previewStems.length === 0} onClick={() => {
           if (cueStarting) { cancelStartCue(); return; }
-          if (mixPlaying) mixAudioRef.current?.pause();
-          else if (mixAudioRef.current) void prepareMixedPreview(mixAudioRef.current);
-        }}>{renderingPreview ? <LoaderCircle className="spin" size={15} /> : mixPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Rendering preview…' : cueStarting ? 'Cancel cue' : mixPlaying ? 'Pause mix' : isCurrentMixPreview ? 'Play mix' : 'Render mix preview'}</button>
+          if (mixPlaying) stopBrowserPreview();
+          else void prepareMixedPreview(false);
+        }}>{renderingPreview ? <LoaderCircle className="spin" size={15} /> : mixPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Loading preview audio…' : cueStarting ? 'Cancel cue' : mixPlaying ? 'Pause mix' : isCurrentMixPreview ? 'Play mix' : 'Preview mix'}</button>
         <label className="format-select"><span>FORMAT</span><select value={format} onChange={(event) => setFormat(event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option></select></label>
         <button className="export-button" type="button" disabled={exporting || renderingPreview} onClick={() => void exportMix()}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{exporting ? 'Rendering…' : 'Export mix'}</button>
       </div>
@@ -1032,8 +1125,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
           aria-label="Mix preview playback position"
           onChange={(event) => {
             const time = Number(event.target.value);
-            if (mixAudioRef.current) mixAudioRef.current.currentTime = time;
-            setMixPlayhead(time);
+            seekBrowserPreview(time);
           }}
         />
         <span>{formatAudioTime(mixDuration)}</span>
@@ -1041,15 +1133,9 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
       <div className="fine-tune-toggle">
         <label>
           <input type="checkbox" checked={fineTuning} disabled={renderingPreview} onChange={(event) => {
-            setOriginalAudioUrl(null);
+            if (activePreviewModeRef.current) stopBrowserPreview();
             setPlayhead(0);
-            if (!event.target.checked && mixPreviewUrlRef.current) {
-              URL.revokeObjectURL(mixPreviewUrlRef.current);
-              mixPreviewUrlRef.current = null;
-              mixPreviewSignatureRef.current = '';
-              setMixPreviewUrl(null);
-              setMixPreviewSignature('');
-            }
+            setMixPreviewSignature('');
             setFineTuning(event.target.checked);
           }} />
           <span>Fine tune original audio</span>
@@ -1062,12 +1148,13 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
           <input type="checkbox" checked={previewOriginal} disabled={renderingPreview} onChange={(event) => setPreviewOriginal(event.target.checked)} />
           Listen to unedited original while finding another section
         </label>
-        {originalAudioUrl && <div className="original-audio-preview">
+        <div className="original-audio-preview">
           <audio
             ref={originalAudioRef}
             src={previewAudioUrl ?? undefined}
             controls={!needsEditedPreview}
             preload="metadata"
+            hidden={!originalAudioUrl}
             onPlay={(event) => {
               if (startCueEnabled && !cuePlaybackBypassRef.current) {
                 event.currentTarget.pause();
@@ -1086,14 +1173,14 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
               setPlayhead(audio.currentTime);
             }}
           />
-          {needsEditedPreview && <button className="export-button" type="button" aria-label={cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
+          {originalAudioUrl && needsEditedPreview && <button className="export-button" type="button" aria-label={cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
             const audio = originalAudioRef.current;
             if (!audio) return;
             if (cueStarting) { cancelStartCue(); return; }
-            if (originalPlaying) audio.pause();
-            else void prepareMixedPreview(audio);
-          }}>{renderingPreview || cueStarting ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Preparing edited preview…' : cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'}</button>}
-          <div className="audio-timeline">
+            if (originalPlaying) stopBrowserPreview();
+            else void prepareMixedPreview(true);
+          }}>{renderingPreview || cueStarting ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Loading preview audio…' : cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Preview edited mix'}</button>}
+          {originalAudioUrl && <div className="audio-timeline">
             <span>{formatAudioTime(playhead)}</span>
             <input
               type="range"
@@ -1104,14 +1191,17 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
               aria-label="Original audio timeline"
               onChange={(event) => {
                 const time = clampTime(Number(event.target.value));
-                if (originalAudioRef.current) originalAudioRef.current.currentTime = time;
-                setPlayhead(time);
+                if (activePreviewModeRef.current) seekBrowserPreview(time);
+                else {
+                  if (originalAudioRef.current) originalAudioRef.current.currentTime = time;
+                  setPlayhead(time);
+                }
               }}
             />
             <span>{formatAudioTime(songDuration)}</span>
-          </div>
-        </div>}
-        {renderingPreview && <p role="status">Preparing edited preview on the server… Please wait before changing the mix.</p>}
+          </div>}
+        </div>
+        {renderingPreview && <p role="status">Loading low-memory preview audio into your browser…</p>}
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
         {originalRanges.length === 0 && <p>Add a section, then use the audio timeline to choose its start and end.</p>}

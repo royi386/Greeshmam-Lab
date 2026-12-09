@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.database import get_session_factory, initialize_database
 from app.models import AudioJob, ConversionRecord, utc_now
+from app.preview_audio import PreviewAudioError, create_preview_audio
 from app.queue import ACTIVE_KEY, WAITING_KEY
 from app.stemdeck import StemDeckAdapter, StemDeckError
 from app.youtube_audio import YoutubeAudioError, download_youtube_audio
@@ -106,6 +107,17 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
                 job.stemdeck_job_id = adapter.separate_url(job.source_url, output_path, report)
             else:
                 adapter.separate(Path(job.storage_path), output_path, report)
+            preview_sources = [(name, output_path / f"{name}.wav") for name in ("vocals", "drums", "bass", "guitar", "piano", "other")]
+            preview_sources.insert(0, ("original", Path(job.storage_path)))
+            try:
+                for index, (name, source) in enumerate(preview_sources, start=1):
+                    job.progress = 0.99
+                    job.progress_stage = f"Preparing browser preview {index}/7"
+                    job.updated_at = utc_now()
+                    session.commit()
+                    create_preview_audio(source, output_path / f"preview-{name}.mp3")
+            except PreviewAudioError as error:
+                logger.warning("Could not prepare all browser previews for job %s: %s", job_id, error)
             job.stems_path = str(output_path)
             job.status = "completed"
             job.progress = 1.0

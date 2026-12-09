@@ -259,6 +259,29 @@ def test_stem_download_requires_job_token(client):
     ).status_code in {404, 405}
 
 
+def test_browser_preview_requires_job_token_and_creates_128kbps_mp3(client):
+    test_client, _, settings = client
+    job_id, token = create_completed_job(settings)
+    url = f"/api/jobs/{job_id}/previews/vocals.mp3"
+
+    assert test_client.get(url).status_code == 404
+    response = test_client.get(url, headers={"X-Job-Token": token})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/mpeg")
+    assert response.headers["cache-control"] == "private, max-age=86400"
+    assert response.headers["vary"] == "X-Job-Token"
+    preview = settings.data_root / "stems" / job_id / "preview-vocals.mp3"
+    assert preview.is_file()
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=bit_rate", "-of", "default=noprint_wrappers=1:nokey=1", str(preview)],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    assert int(probe.stdout.strip()) == 128000
+
+
 def test_original_source_preview_requires_job_token(client):
     test_client, _, settings = client
     job_id, token = create_completed_job(settings)
