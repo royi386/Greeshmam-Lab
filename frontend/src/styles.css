@@ -166,6 +166,7 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .original-preview-toggle input { accent-color: var(--green); }
 .original-audio-preview { display: grid; gap: 6px; margin: 12px 0 16px; }
 .original-audio-preview audio { width: 100%; height: 38px; }
+.edited-preview-dock { position: sticky; top: 8px; z-index: 30; display: grid; justify-items: start; gap: 8px; margin: 8px 0 14px; padding: 10px 12px; border: 1px solid #526448; border-radius: 4px; background: #111914f2; box-shadow: 0 8px 22px #0009; backdrop-filter: blur(12px); }
 .audio-timeline { display: grid; grid-template-columns: 43px minmax(0, 1fr) 43px; align-items: center; gap: 9px; color: #9eab9f; font: 10px var(--mono); }
 .audio-timeline input { width: 100%; accent-color: var(--green); cursor: pointer; }
 .fine-tune-range { display: flex; align-items: center; gap: 12px; margin-top: 9px; padding: 7px 9px; border: 1px solid transparent; transition: background 150ms ease, border-color 150ms ease; }

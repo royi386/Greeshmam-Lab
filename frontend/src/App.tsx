@@ -1173,14 +1173,37 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
               setPlayhead(audio.currentTime);
             }}
           />
-          {originalAudioUrl && needsEditedPreview && <button className="export-button" type="button" aria-label={cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
-            const audio = originalAudioRef.current;
-            if (!audio) return;
-            if (cueStarting) { cancelStartCue(); return; }
-            if (originalPlaying) stopBrowserPreview();
-            else void prepareMixedPreview(true);
-          }}>{renderingPreview || cueStarting ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Loading preview audio…' : cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Preview edited mix'}</button>}
-          {originalAudioUrl && <div className="audio-timeline">
+        </div>
+        {originalAudioUrl && needsEditedPreview && <div className="edited-preview-dock">
+            <button className="export-button" type="button" aria-label={cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Prepare edited preview'} disabled={renderingPreview || !originalAudioUrl} onClick={() => {
+              const audio = originalAudioRef.current;
+              if (!audio) return;
+              if (cueStarting) { cancelStartCue(); return; }
+              if (originalPlaying) stopBrowserPreview();
+              else void prepareMixedPreview(true);
+            }}>{renderingPreview || cueStarting ? <LoaderCircle className="spin" size={15} /> : originalPlaying ? <Pause size={15} /> : <Play size={15} />}{renderingPreview ? 'Loading preview audio…' : cueStarting ? 'Cancel start cue' : originalPlaying ? 'Pause edited mix' : isCurrentMixPreview ? 'Play edited mix' : 'Preview edited mix'}</button>
+            <div className="audio-timeline">
+              <span>{formatAudioTime(playhead)}</span>
+              <input
+                type="range"
+                min="0"
+                max={songDuration}
+                step="0.1"
+                value={clampTime(playhead)}
+                aria-label="Original audio timeline"
+                onChange={(event) => {
+                  const time = clampTime(Number(event.target.value));
+                  if (activePreviewModeRef.current) seekBrowserPreview(time);
+                  else {
+                    if (originalAudioRef.current) originalAudioRef.current.currentTime = time;
+                    setPlayhead(time);
+                  }
+                }}
+              />
+              <span>{formatAudioTime(songDuration)}</span>
+            </div>
+        </div>}
+        {originalAudioUrl && !needsEditedPreview && <div className="audio-timeline">
             <span>{formatAudioTime(playhead)}</span>
             <input
               type="range"
@@ -1199,8 +1222,7 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
               }}
             />
             <span>{formatAudioTime(songDuration)}</span>
-          </div>}
-        </div>
+        </div>}
         {renderingPreview && <p role="status">Loading low-memory preview audio into your browser…</p>}
         {loadingOriginalAudio && <p>Loading original audio preview…</p>}
         {originalAudioError && <p className="fine-tune-error" role="alert">{originalAudioError}</p>}
