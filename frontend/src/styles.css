@@ -191,8 +191,6 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
 .mark-time-button:disabled { opacity: .5; cursor: progress; }
 .add-range-button { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; padding: 6px 0; color: var(--green); border: 0; background: transparent; font-size: 11px; cursor: pointer; }
 .add-range-button:disabled { opacity: .5; cursor: not-allowed; }
-.floating-playback-time { position: fixed; z-index: 20; right: max(18px, calc((100vw - 1120px) / 2)); bottom: max(18px, env(safe-area-inset-bottom)); display: grid; gap: 3px; min-width: 102px; padding: 9px 12px; border: 1px solid #536748; border-radius: 4px; background: #172019ed; box-shadow: 0 5px 20px #0008; color: #aebaab; font: 9px var(--mono); text-align: center; pointer-events: none; }
-.floating-playback-time strong { color: var(--green); font-size: 16px; font-weight: 600; }
 @keyframes mixer-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes section-progress-glow { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
 .footer { min-height: 63px; display: flex; align-items: center; gap: 22px; margin-top: 59px; border-top: 1px solid #29312d; color: #78857b; font-size: 9px; }
@@ -261,7 +259,6 @@ h2 { font: 600 18px Manrope, sans-serif; letter-spacing: 0; margin: 0; color: #e
   .fine-tune-range .mark-time-button::after { content: 'HERE'; font: 7px var(--mono); }
   .fine-tune-range .text-toggle { width: 18px; padding: 0; overflow: hidden; font-size: 0; }
   .fine-tune-range .text-toggle::after { content: '×'; font: 16px var(--mono); }
-  .floating-playback-time { right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); }
   .section-time-buttons button { width: 42px; min-height: 44px; }
   .footer { flex-wrap: wrap; gap: 11px 17px; margin-top: 42px; padding: 14px 0; }
   .footer span:nth-child(2) { flex-basis: 100%; order: 2; }

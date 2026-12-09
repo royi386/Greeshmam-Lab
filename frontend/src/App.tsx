@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { createPortal } from 'react-dom';
 import { AudioLines, Check, Clock3, Download, FileAudio2, Headphones, Link2, LoaderCircle, Music2, Pause, Play, Plus, RotateCcw, Smartphone, Upload, Volume2, X } from 'lucide-react';
 
 type Job = {
@@ -1252,10 +1251,6 @@ function TrackMixer({ job, onExport }: { job: Job; onExport: () => void }) {
           return [...current, { start, end: Math.min(start + 60, songDuration) }];
         })}><Plus size={14} /> Add section</button>
       </div>}
-      {fineTuning && originalAudioUrl && createPortal(<div className="floating-playback-time" role="status" aria-live="off">
-        <span>{originalPlaying ? 'PLAYING' : 'PLAYHEAD'}</span>
-        <strong>{formatAudioTime(playhead)}</strong>
-      </div>, document.body)}
       {error && <div className="feedback error" role="alert"><X size={16} />{error}</div>}
     </section>
   );
