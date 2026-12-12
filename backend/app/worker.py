@@ -104,7 +104,10 @@ def process_job(job_id: str, stemdeck_url: str, settings) -> None:
                 job.storage_path = str(source_path)
                 job.duration_seconds = duration
                 session.commit()
-                job.stemdeck_job_id = adapter.separate_url(job.source_url, output_path, report)
+                # StemDeck keeps online link imports disabled by default. We
+                # already have a validated local copy from yt-dlp, so submit
+                # that file and keep network access out of the separation hop.
+                job.stemdeck_job_id = adapter.separate(source_path, output_path, report)
             else:
                 adapter.separate(Path(job.storage_path), output_path, report)
             preview_sources = [(name, output_path / f"{name}.wav") for name in ("vocals", "drums", "bass", "guitar", "piano", "other")]
